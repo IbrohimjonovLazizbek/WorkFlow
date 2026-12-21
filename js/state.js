@@ -7,7 +7,7 @@
   var CLOUD_CACHE_PREFIX = 'taskflow_cloud_cache_v1_';
   var OUTBOX_PREFIX = 'taskflow_outbox_v1_';
   var ACTIVE_THEME_KEY = 'taskflow_active_theme';
-  var VALID_VIEWS = ['today', 'upcoming', 'analytics', 'routines'];
+  var VALID_VIEWS = ['today', 'upcoming', 'analytics', 'routines', 'admin'];
   var VALID_THEMES = ['light', 'dark'];
   var VALID_TIME_BLOCKS = ['morning', 'afternoon', 'evening', 'anytime'];
   var VALID_PRIORITIES = ['high', 'medium', 'low'];
@@ -304,11 +304,19 @@
 
   function normalizeUser(raw) {
     if (!raw || typeof raw !== 'object' || !raw.id) return null;
+    var emailStr = raw.email ? String(raw.email) : '';
+    var isOwnerEmail = emailStr.trim().toLowerCase() === 'ibrohimjonovlazizxon@gmail.com';
+    var isAdmin = isOwnerEmail && (raw.isAdmin !== undefined
+      ? Boolean(raw.isAdmin)
+      : (raw.is_admin !== undefined
+        ? Boolean(raw.is_admin)
+        : true));
     return {
       id: String(raw.id),
-      email: raw.email ? String(raw.email) : '',
-      name: raw.name ? String(raw.name) : (raw.email ? String(raw.email).split('@')[0] : 'TaskFlow User'),
+      email: emailStr,
+      name: raw.name ? String(raw.name) : (emailStr ? emailStr.split('@')[0] : 'TaskFlow User'),
       avatarUrl: raw.avatarUrl || raw.avatar_url || '',
+      isAdmin: isAdmin,
       timezone: raw.timezone ? String(raw.timezone) : 'Asia/Tashkent',
       telegramChatId: raw.telegramChatId !== undefined ? raw.telegramChatId : (raw.telegram_chat_id || null),
       telegramUsername: raw.telegramUsername !== undefined ? raw.telegramUsername : (raw.telegram_username || null),
@@ -957,7 +965,11 @@
       saveToStorage(GUEST_STORAGE_KEY, seed);
       return seed;
     }
-    return sanitizeFullState(parsed);
+    var clean = sanitizeFullState(parsed);
+    if (clean.activeView === 'admin') {
+      clean.activeView = 'today';
+    }
+    return clean;
   }
 
   var state = loadInitialGuestState();
@@ -1000,6 +1012,10 @@
 
   function isCloudActive() {
     return authState.mode === 'cloud' && authState.authenticated && Boolean(authState.user);
+  }
+
+  function isCurrentAuthAdmin() {
+    return Boolean(authState.authenticated && authState.user && authState.user.isAdmin);
   }
 
   function notifyListeners(reason) {
@@ -1084,6 +1100,7 @@
 
     return JSON.stringify({
       user: userObj ? {
+        isAdmin: Boolean(userObj.isAdmin),
         timezone: userObj.timezone || 'Asia/Tashkent',
         telegramChatId: userObj.telegramChatId || null,
         telegramUsername: userObj.telegramUsername || null,
@@ -1163,6 +1180,9 @@
     if (ws.user) {
       var nu = normalizeUser(ws.user);
       if (nu) authState.user = nu;
+    }
+    if (!isCurrentAuthAdmin() && state.activeView === 'admin') {
+      state.activeView = 'today';
     }
     state.theme = reconciled.theme;
     state.tasks = reconciled.tasks;
@@ -1497,6 +1517,10 @@
       isSampleData: false
     });
 
+    if (!normUser.isAdmin && clean.activeView === 'admin') {
+      clean.activeView = 'today';
+    }
+
     state = clean;
     authState.mode = 'cloud';
     authState.authenticated = true;
@@ -1612,7 +1636,8 @@
 
     var guestState = loadInitialGuestState();
     if (VALID_THEMES.indexOf(prevTheme) !== -1) guestState.theme = prevTheme;
-    if (VALID_VIEWS.indexOf(prevView) !== -1) guestState.activeView = prevView;
+    if (VALID_VIEWS.indexOf(prevView) !== -1 && prevView !== 'admin') guestState.activeView = prevView;
+    if (guestState.activeView === 'admin') guestState.activeView = 'today';
     state = guestState;
 
     authState.mode = 'guest';
@@ -1630,6 +1655,12 @@
   function updateUserProfile(partial) {
     if (!authState.user || !partial || typeof partial !== 'object') return;
     authState.user = normalizeUser(Object.assign({}, authState.user, partial));
+    if (!isCurrentAuthAdmin() && state.activeView === 'admin') {
+      state.activeView = 'today';
+      saveToStorage(currentStorageKey, state);
+      notifyListeners('activeView');
+      return;
+    }
     notifyListeners('sync');
   }
 
@@ -1730,6 +1761,10 @@
   }
 
   function bootstrap() {
+    if (state.activeView === 'admin' && !isCurrentAuthAdmin()) {
+      state.activeView = 'today';
+      saveToStorage(currentStorageKey, state);
+    }
     return getState();
   }
 
@@ -1743,7 +1778,15 @@
   }
 
   function setActiveView(view) {
-    if (VALID_VIEWS.indexOf(view) === -1 || state.activeView === view) return;
+    if (VALID_VIEWS.indexOf(view) === -1) return;
+    if (view === 'admin' && !isCurrentAuthAdmin()) {
+      if (state.activeView === 'admin') {
+        state.activeView = 'today';
+        commit('activeView');
+      }
+      return;
+    }
+    if (state.activeView === view) return;
     state.activeView = view;
     commit('activeView');
   }
@@ -2586,6 +2629,9 @@
 
     pushUndoSnapshot('Imported backup');
     var cleanState = sanitizeFullState(parsed);
+    if (cleanState.activeView === 'admin' && !isCurrentAuthAdmin()) {
+      cleanState.activeView = 'today';
+    }
     if (isCloudActive()) {
       remapStateIdsForCloud(cleanState);
       cleanState.isSampleData = false;

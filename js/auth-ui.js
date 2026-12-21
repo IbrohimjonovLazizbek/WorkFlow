@@ -36,7 +36,7 @@
 
   var uiState = {
     initialized: false,
-    activeTab: 'account', // 'account' | 'telegram'
+    activeTab: 'account', // 'account' | 'telegram' | 'admin'
     modalOpen: false,
     authError: null,
     telegramHint: null,
@@ -44,6 +44,8 @@
     confirmDeleteAccount: false,
     busyAction: null
   };
+
+  var syncingAdminRender = false;
 
   function $(id) {
     return global.document ? global.document.getElementById(id) : null;
@@ -59,6 +61,41 @@
 
   function getApp() {
     return TaskFlow.App || null;
+  }
+
+  function isAdminAccount(auth) {
+    return Boolean(
+      auth &&
+      auth.authenticated &&
+      auth.user &&
+      auth.user.isAdmin === true &&
+      String(auth.user.email || '').trim().toLowerCase() === 'ibrohimjonovlazizxon@gmail.com'
+    );
+  }
+
+  function renderAdminRoleBadgeHtml() {
+    return '<span class="admin-role-badge">Admin</span>';
+  }
+
+  function syncAdminShell() {
+    var store = getStore();
+    var auth = store ? store.getAuthState() : null;
+    var isAdmin = isAdminAccount(auth);
+    var adminNav = $('nav-item-admin');
+    if (adminNav) {
+      adminNav.hidden = !isAdmin;
+    }
+    if (!isAdmin && uiState.activeTab === 'admin') {
+      uiState.activeTab = 'account';
+    }
+    if (!syncingAdminRender && TaskFlow.AdminUI && typeof TaskFlow.AdminUI.render === 'function') {
+      syncingAdminRender = true;
+      try {
+        TaskFlow.AdminUI.render();
+      } finally {
+        syncingAdminRender = false;
+      }
+    }
   }
 
   function toast(msg, opts) {
@@ -205,11 +242,15 @@
     var syncLabel = formatSyncLabel(auth.syncState);
 
     if (auth.authenticated && user) {
+      var isAdmin = isAdminAccount(auth);
       host.setAttribute('title', 'Open Personal Cabinet (' + user.email + ')');
       host.innerHTML =
         renderAvatarHtml(user) +
         '<div class="cabinet-info">' +
-          '<div class="cabinet-name">' + utils.escapeHtml(user.name) + '</div>' +
+          '<div class="cabinet-name-row" style="display:flex;align-items:center;gap:6px;min-width:0;">' +
+            '<div class="cabinet-name">' + utils.escapeHtml(user.name) + '</div>' +
+            (isAdmin ? renderAdminRoleBadgeHtml() : '') +
+          '</div>' +
           '<div class="cabinet-email">' + utils.escapeHtml(user.email || 'Google Cabinet') + '</div>' +
           '<span class="sync-badge has-dot" data-sync="' + utils.escapeHtml(auth.syncState) + '">' +
             '<span class="sync-dot" aria-hidden="true"></span>' +
@@ -311,17 +352,36 @@
     var utils = getUtils();
     var store = getStore();
     var auth = store.getAuthState();
+    var isAdmin = isAdminAccount(auth);
     var user = auth.user;
     var status = auth.authStatus || {};
     var guestSummary = store.getLocalGuestSummary();
-    var tab = uiState.activeTab === 'telegram' ? 'telegram' : 'account';
+    if (!isAdmin && uiState.activeTab === 'admin') {
+      uiState.activeTab = 'account';
+    }
+    var tab = uiState.activeTab === 'telegram'
+      ? 'telegram'
+      : ((isAdmin && uiState.activeTab === 'admin') ? 'admin' : 'account');
     var origin = status.origin || (global.location && global.location.protocol !== 'file:' ? global.location.origin : '');
     var isFile = global.location && global.location.protocol === 'file:';
+
+    if (modal.setAttribute) {
+      modal.setAttribute('data-cabinet-tab-active', tab);
+      modal.setAttribute('data-active-tab', tab);
+    }
+    var dialog = modal.querySelector ? modal.querySelector('.cabinet-dialog') : null;
+    if (dialog && dialog.setAttribute) {
+      dialog.setAttribute('data-cabinet-tab-active', tab);
+      dialog.setAttribute('data-active-tab', tab);
+    }
 
     var tabsHtml =
       '<div class="cabinet-tabs" role="tablist" aria-label="Cabinet sections">' +
         '<button type="button" role="tab" aria-selected="' + (tab === 'account' ? 'true' : 'false') + '" class="cabinet-tab' + (tab === 'account' ? ' active' : '') + '" data-cabinet-tab="account">Google Account &amp; Sync</button>' +
         '<button type="button" role="tab" aria-selected="' + (tab === 'telegram' ? 'true' : 'false') + '" class="cabinet-tab' + (tab === 'telegram' ? ' active' : '') + '" data-cabinet-tab="telegram">Telegram Bot</button>' +
+        (isAdmin
+          ? '<button type="button" role="tab" aria-selected="' + (tab === 'admin' ? 'true' : 'false') + '" class="cabinet-tab' + (tab === 'admin' ? ' active' : '') + '" data-cabinet-tab="admin">Admin Panel</button>'
+          : '') +
       '</div>';
 
     var contentHtml = '';
@@ -371,12 +431,19 @@
               '</div>' +
             '</div>';
 
+        var adminQuickCardHtml = (isAdmin && TaskFlow.AdminUI && typeof TaskFlow.AdminUI.renderAccountQuickCardHtml === 'function')
+          ? TaskFlow.AdminUI.renderAccountQuickCardHtml()
+          : '';
+
         contentHtml =
           '<div class="cabinet-profile-card">' +
             '<div class="cabinet-profile-main">' +
               renderAvatarHtml(user) +
               '<div class="cabinet-info">' +
-                '<div class="cabinet-name" style="font-size:var(--text-md);">' + utils.escapeHtml(user.name) + '</div>' +
+                '<div class="cabinet-name-row" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0;">' +
+                  '<div class="cabinet-name" style="font-size:var(--text-md);">' + utils.escapeHtml(user.name) + '</div>' +
+                  (isAdmin ? renderAdminRoleBadgeHtml() : '') +
+                '</div>' +
                 '<div class="cabinet-email">' + utils.escapeHtml(user.email) + '</div>' +
                 syncErrHtml +
               '</div>' +
@@ -386,6 +453,7 @@
               '<span>' + utils.escapeHtml(formatSyncLabel(auth.syncState)) + '</span>' +
             '</span>' +
           '</div>' +
+          adminQuickCardHtml +
           importHtml +
           '<div style="display:flex;align-items:center;justify-content:flex-end;gap:var(--space-2);flex-wrap:wrap;">' +
             '<button type="button" class="btn btn-secondary btn-sm" data-cabinet-action="sync-now"' + (uiState.busyAction ? ' disabled' : '') + '>Sync Now</button>' +
@@ -430,6 +498,10 @@
             (canInstallGuestPwa ? '<button type="button" class="btn btn-secondary btn-sm" data-cabinet-action="install-pwa">Install App</button>' : '<span>Local Storage Mode</span>') +
           '</div>';
       }
+    } else if (tab === 'admin' && isAdmin) {
+      contentHtml = (TaskFlow.AdminUI && typeof TaskFlow.AdminUI.renderCabinetUnitHtml === 'function')
+        ? TaskFlow.AdminUI.renderCabinetUnitHtml()
+        : '';
     } else {
       if (!auth.authenticated || !user) {
         contentHtml =
@@ -535,9 +607,13 @@
     }
 
     body.innerHTML = tabsHtml + contentHtml;
+    if (isAdmin && (tab === 'account' || tab === 'admin') && TaskFlow.AdminUI && typeof TaskFlow.AdminUI.ensureLoaded === 'function') {
+      TaskFlow.AdminUI.ensureLoaded();
+    }
   }
 
   function render() {
+    syncAdminShell();
     renderAuthGate();
     renderSidebarCabinet();
     renderHeaderAccountPill();
@@ -545,7 +621,15 @@
   }
 
   function openCabinetModal(tab) {
-    uiState.activeTab = tab === 'telegram' ? 'telegram' : 'account';
+    var auth = getStore().getAuthState();
+    var canAdmin = isAdminAccount(auth);
+    if (tab === 'telegram') {
+      uiState.activeTab = 'telegram';
+    } else if (tab === 'admin' && canAdmin) {
+      uiState.activeTab = 'admin';
+    } else {
+      uiState.activeTab = 'account';
+    }
     var modal = $('cabinet-modal');
     if (!modal) return;
     var app = getApp();
@@ -556,6 +640,10 @@
     uiState.modalOpen = true;
     uiState.confirmDeleteAccount = false;
     renderCabinetModal();
+  }
+
+  function openAdminTab() {
+    openCabinetModal('admin');
   }
 
   function closeCabinetModal() {
@@ -663,6 +751,7 @@
       }
       store.setGuestMode();
       showAuthGate();
+      render();
       toast('Signed out of cloud cabinet');
     });
   }
@@ -870,7 +959,15 @@
       modal.addEventListener('click', function (e) {
         var tabBtn = e.target.closest('[data-cabinet-tab]');
         if (tabBtn) {
-          uiState.activeTab = tabBtn.getAttribute('data-cabinet-tab');
+          var nextTab = tabBtn.getAttribute('data-cabinet-tab');
+          var canAdmin = isAdminAccount(getStore().getAuthState());
+          if (nextTab === 'telegram') {
+            uiState.activeTab = 'telegram';
+          } else if (nextTab === 'admin' && canAdmin) {
+            uiState.activeTab = 'admin';
+          } else {
+            uiState.activeTab = 'account';
+          }
           uiState.confirmDeleteAccount = false;
           renderCabinetModal();
           return;
@@ -1023,6 +1120,9 @@
               startLiveSync();
               showAppShell();
               render();
+              if (isAdminAccount(store.getAuthState()) && TaskFlow.AdminUI && typeof TaskFlow.AdminUI.ensureLoaded === 'function') {
+                TaskFlow.AdminUI.ensureLoaded();
+              }
               return null;
             }
             return fetchJson('/api/workspace').then(function (ws) {
@@ -1030,11 +1130,17 @@
               startLiveSync();
               showAppShell();
               render();
+              if (isAdminAccount(store.getAuthState()) && TaskFlow.AdminUI && typeof TaskFlow.AdminUI.ensureLoaded === 'function') {
+                TaskFlow.AdminUI.ensureLoaded();
+              }
             }).catch(function () {
               store.setCloudWorkspace(resolvedMe.user, {});
               startLiveSync();
               showAppShell();
               render();
+              if (isAdminAccount(store.getAuthState()) && TaskFlow.AdminUI && typeof TaskFlow.AdminUI.ensureLoaded === 'function') {
+                TaskFlow.AdminUI.ensureLoaded();
+              }
             });
           });
         }
@@ -1064,7 +1170,10 @@
   TaskFlow.AuthUI = {
     init: init,
     render: render,
+    isAdminAccount: isAdminAccount,
     openCabinetModal: openCabinetModal,
+    openAdminTab: openAdminTab,
+    closeModal: closeCabinetModal,
     closeCabinetModal: closeCabinetModal,
     sendTodaySummaryToTelegram: sendTodaySummaryToTelegram,
     syncFromCloud: syncFromCloud,

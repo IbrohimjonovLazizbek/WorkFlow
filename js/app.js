@@ -7,7 +7,8 @@
     today: 'Today',
     upcoming: 'Upcoming & Backlog',
     analytics: 'Progress & Analytics',
-    routines: 'Daily Routines'
+    routines: 'Daily Routines',
+    admin: 'Admin Panel'
   };
 
   var sampleBannerDismissed = false;
@@ -33,6 +34,19 @@
 
   function getTimer() {
     return TaskFlow.Timer;
+  }
+
+  function isCurrentAdmin() {
+    var store = getStore();
+    if (!store || typeof store.getAuthState !== 'function') return false;
+    var auth = store.getAuthState();
+    return Boolean(
+      auth &&
+      auth.authenticated &&
+      auth.user &&
+      auth.user.isAdmin === true &&
+      String(auth.user.email || '').trim().toLowerCase() === 'ibrohimjonovlazizxon@gmail.com'
+    );
   }
 
   /* =========================================================================
@@ -188,6 +202,14 @@
   function updateHeaderAndNav(state) {
     var utils = getUtils();
     var store = getStore();
+    var isAdmin = isCurrentAdmin();
+    var adminNav = $('nav-item-admin');
+    if (adminNav) adminNav.hidden = !isAdmin;
+    if (state.activeView === 'admin' && !isAdmin) {
+      store.setActiveView('today');
+      return;
+    }
+
     var view = state.activeView;
     var dayStats = store.getDayStats(state.selectedDate);
     var streak = store.getStreakInfo();
@@ -198,7 +220,8 @@
     var panels = global.document.querySelectorAll('.view-panel[data-view-panel]');
     for (var i = 0; i < panels.length; i += 1) {
       var panel = panels[i];
-      var isTarget = panel.getAttribute('data-view-panel') === view;
+      var panelName = panel.getAttribute('data-view-panel');
+      var isTarget = panelName === view && (panelName !== 'admin' || isAdmin);
       panel.hidden = !isTarget;
     }
 
@@ -241,6 +264,8 @@
       } else if (view === 'routines') {
         var activeRoutines = state.routines.filter(function (r) { return r.active; }).length;
         subEl.textContent = activeRoutines + ' active recurring habits & templates';
+      } else if (view === 'admin') {
+        subEl.textContent = 'Registered users, daily usage telemetry, and workspace activity';
       }
     }
 
@@ -466,6 +491,9 @@
       var el = $(id);
       if (el) el.hidden = true;
     });
+    if (TaskFlow.AuthUI && typeof TaskFlow.AuthUI.closeModal === 'function') {
+      TaskFlow.AuthUI.closeModal();
+    }
     activeModalId = null;
   }
 
@@ -505,6 +533,7 @@
     var timer = getTimer();
     var state = store.getState();
     var auth = store.getAuthState();
+    var isAdmin = isCurrentAdmin();
     var q = (query || '').trim().toLowerCase();
 
     var commands = [
@@ -678,6 +707,29 @@
       }
     ];
 
+    if (isAdmin) {
+      commands.splice(4, 0,
+        {
+          id: 'nav-admin',
+          group: 'Admin',
+          title: 'Go to Admin Panel',
+          hint: '5',
+          run: function () { store.setActiveView('admin'); }
+        },
+        {
+          id: 'admin-refresh',
+          group: 'Admin',
+          title: 'Refresh Admin Telemetry',
+          hint: '',
+          run: function () {
+            if (TaskFlow.AdminUI && typeof TaskFlow.AdminUI.refresh === 'function') {
+              TaskFlow.AdminUI.refresh({ force: true });
+            }
+          }
+        }
+      );
+    }
+
     if (!auth.authenticated) {
       commands.splice(5, 0, {
         id: 'google-signin',
@@ -816,8 +868,13 @@
     applyTheme(state.theme);
 
     if (reason === 'sync' || reason === 'authStatus') {
+      var adminNavSync = $('nav-item-admin');
+      if (adminNavSync) adminNavSync.hidden = !isCurrentAdmin();
       if (TaskFlow.AuthUI && typeof TaskFlow.AuthUI.render === 'function') {
         TaskFlow.AuthUI.render();
+      }
+      if (TaskFlow.AdminUI && typeof TaskFlow.AdminUI.render === 'function') {
+        TaskFlow.AdminUI.render();
       }
       return;
     }
@@ -826,6 +883,9 @@
       if (TaskFlow.TasksUI && typeof TaskFlow.TasksUI.closeDrawer === 'function') {
         TaskFlow.TasksUI.closeDrawer();
       }
+      if (isCurrentAdmin() && TaskFlow.AdminUI && typeof TaskFlow.AdminUI.ensureLoaded === 'function') {
+        TaskFlow.AdminUI.ensureLoaded();
+      }
     }
 
     updateHeaderAndNav(state);
@@ -833,7 +893,16 @@
     if (TaskFlow.AuthUI && typeof TaskFlow.AuthUI.render === 'function') {
       TaskFlow.AuthUI.render();
     }
-    renderActiveModules(state);
+    if (TaskFlow.AdminUI && typeof TaskFlow.AdminUI.render === 'function') {
+      TaskFlow.AdminUI.render();
+    }
+    if (state.activeView === 'admin' && isCurrentAdmin()) {
+      if (TaskFlow.AdminUI && typeof TaskFlow.AdminUI.onViewActivated === 'function') {
+        TaskFlow.AdminUI.onViewActivated();
+      }
+    } else {
+      renderActiveModules(state);
+    }
   }
 
   /* =========================================================================
@@ -1169,6 +1238,10 @@
         store.setActiveView('analytics');
       } else if (e.key === '4') {
         store.setActiveView('routines');
+      } else if (e.key === '5') {
+        if (isCurrentAdmin()) {
+          store.setActiveView('admin');
+        }
       }
     });
   }
@@ -1259,6 +1332,9 @@
     }
     if (TaskFlow.AnalyticsUI && typeof TaskFlow.AnalyticsUI.init === 'function') {
       TaskFlow.AnalyticsUI.init();
+    }
+    if (TaskFlow.AdminUI && typeof TaskFlow.AdminUI.init === 'function') {
+      TaskFlow.AdminUI.init();
     }
     if (TaskFlow.AuthUI && typeof TaskFlow.AuthUI.init === 'function') {
       TaskFlow.AuthUI.init();

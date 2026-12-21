@@ -1,9 +1,13 @@
 const DEFAULT_TIMEZONE = 'Asia/Tashkent';
+const DEFAULT_ADMIN_EMAIL = 'ibrohimjonovlazizxon@gmail.com';
 const SESSION_TTL_SECONDS = 2592000; // 30 days
 const OAUTH_TTL_SECONDS = 600; // 10 minutes
 const LINK_CODE_TTL_MS = 600000; // 10 minutes
 const MINIAPP_AUTH_MAX_AGE_SECONDS = 86400; // 24 hours
 const D1_IN_CHUNK_SIZE = 50;
+
+const ADMIN_CATEGORY_ORDER = ['work', 'health', 'learning', 'personal', 'admin'];
+const ADMIN_PRIORITY_ORDER = ['high', 'medium', 'low'];
 
 const VALID_TIME_BLOCKS = new Set(['morning', 'afternoon', 'evening', 'anytime']);
 const VALID_PRIORITIES = new Set(['high', 'medium', 'low']);
@@ -426,12 +430,19 @@ function clearOAuthCookie(headers, url) {
  * Domain Mappers & Normalizers (SQLite snake_case <-> JS camelCase)
  * ========================================================================== */
 
+export function isAdminUser(userRow) {
+  const rawEmail = userRow?.email;
+  if (typeof rawEmail !== 'string') return false;
+  return rawEmail.trim().toLowerCase() === DEFAULT_ADMIN_EMAIL;
+}
+
 function formatUser(row) {
   return {
     id: row.id,
     email: row.email || null,
     name: row.name || row.email || 'TaskFlow User',
     avatarUrl: row.avatar_url || null,
+    isAdmin: isAdminUser(row),
     timezone: row.timezone || DEFAULT_TIMEZONE,
     telegramChatId: row.telegram_chat_id || null,
     telegramLinked: Boolean(row.telegram_chat_id),
@@ -749,11 +760,11 @@ async function authenticateRequest(request, env) {
   return {
     userId: userRow.id,
     userRow,
-    user: formatUser(userRow)
+    user: formatUser(userRow, env)
   };
 }
 
-async function loadWorkspaceForUser(db, userId) {
+async function loadWorkspaceForUser(db, userId, env = null) {
   const [userRes, settingsRes, tasksRes, routinesRes, reflectionsRes] = await db.batch([
     db.prepare('SELECT * FROM users WHERE id = ?').bind(userId),
     db.prepare('SELECT * FROM user_settings WHERE user_id = ?').bind(userId),
@@ -776,7 +787,7 @@ async function loadWorkspaceForUser(db, userId) {
   }
 
   return {
-    user: formatUser(userRow),
+    user: formatUser(userRow, env),
     settings: formatSettings(settingsRow),
     activeTimer: safeJsonParse(userRow.active_timer_json, null),
     tasks,
@@ -1126,7 +1137,7 @@ function handleAuthLogout(request) {
  * ========================================================================== */
 
 async function handleGetWorkspace(session, env) {
-  const workspace = await loadWorkspaceForUser(env.DB, session.userId);
+  const workspace = await loadWorkspaceForUser(env.DB, session.userId, env);
   if (!workspace) {
     return errorResponse(404, 'User workspace not found', 'NOT_FOUND');
   }
@@ -1265,7 +1276,7 @@ async function handleImportWorkspace(request, session, env) {
     await env.DB.batch(stmts);
   }
 
-  const workspace = await loadWorkspaceForUser(env.DB, session.userId);
+  const workspace = await loadWorkspaceForUser(env.DB, session.userId, env);
   return jsonResponse({
     ok: true,
     mode,
@@ -1298,7 +1309,7 @@ async function handlePutSettings(request, session, env) {
   }
 
   const nextSettings = mergeNormalizedSettings(existingSettingsRow, body);
-  const curUser = formatUser(userRow);
+  const curUser = formatUser(userRow, env);
   const nowIso = new Date().toISOString();
 
   const nextTimezone = body.timezone !== undefined ? body.timezone.trim() : curUser.timezone;
@@ -1339,7 +1350,7 @@ async function handlePutSettings(request, session, env) {
   return jsonResponse({
     ok: true,
     settings: nextSettings,
-    user: formatUser(updatedUserRow)
+    user: formatUser(updatedUserRow, env)
   });
 }
 
@@ -3255,7 +3266,7 @@ async function handleTelegramMiniAppAuth(request, env) {
     {
       ok: true,
       linked: true,
-      user: formatUser(userRow),
+      user: formatUser(userRow, env),
       telegramUser
     },
     200,
@@ -3333,6 +3344,706 @@ async function handleDeleteAccount(request, session, env) {
 }
 
 /* ============================================================================
+ * Admin Analytics & User Directory Handler
+ * ========================================================================== */
+
+function createDateKeyFormatter(timeZone) {
+  const safeTz = isValidTimeZone(timeZone) ? timeZone.trim() : DEFAULT_TIMEZONE;
+  const formatter = new Intl.DateTimeFormat('en-CA', {
+    timeZone: safeTz,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit'
+  });
+  return function toDateKey(value) {
+    if (!value) return null;
+    if (typeof value === 'string' && isValidDateKey(value)) {
+      return value;
+    }
+    const dt = value instanceof Date ? value : new Date(value);
+    if (Number.isNaN(dt.getTime())) return null;
+    const parts = {};
+    for (const part of formatter.formatToParts(dt)) {
+      if (part.type !== 'literal') {
+        parts[part.type] = part.value;
+      }
+    }
+    return `${parts.year}-${parts.month}-${parts.day}`;
+  };
+}
+
+function parseValidMoodScore(raw) {
+  if (raw === null || raw === undefined || raw === '') return null;
+  const num = Number(raw);
+  if (!Number.isFinite(num)) return null;
+  const rounded = Math.round(num);
+  return rounded >= 1 && rounded <= 5 ? rounded : null;
+}
+
+function roundAverageMood(sum, count) {
+  if (!count || count <= 0) return null;
+  return Math.round((sum / count) * 10) / 10;
+}
+
+function considerIsoTimestamp(target, isoStr) {
+  if (typeof isoStr !== 'string' || !isoStr) return;
+  const ms = Date.parse(isoStr);
+  if (Number.isFinite(ms) && ms > target.maxActiveMs) {
+    target.maxActiveMs = ms;
+    target.lastActiveAt = isoStr;
+  }
+}
+
+function parseTimestampMs(isoStr) {
+  if (typeof isoStr !== 'string' || !isoStr) return 0;
+  const ms = Date.parse(isoStr);
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+async function handleAdminOverview(request, session, env) {
+  const url = new URL(request.url);
+  const rawDays = url.searchParams.get('days');
+  const rangeDays = rawDays === null || rawDays.trim() === ''
+    ? 14
+    : clampInt(rawDays, 1, 90, 14);
+
+  const now = new Date();
+  const nowMs = now.getTime();
+  const generatedAt = now.toISOString();
+  const timezone = isValidTimeZone(session.userRow?.timezone)
+    ? session.userRow.timezone.trim()
+    : DEFAULT_TIMEZONE;
+  const toDateKey = createDateKeyFormatter(timezone);
+  const todayDate = getDateKeyInTimezone(timezone, now);
+  const start7d = addDaysToDateKey(todayDate, -6);
+  const start14d = addDaysToDateKey(todayDate, -13);
+  const start30d = addDaysToDateKey(todayDate, -29);
+
+  // Privacy invariant: private prose columns (tasks.title, tasks.notes,
+  // tasks.completion_comment, reflections.intention, reflections.reflection,
+  // routines.title, telegram_chat_states.draft_text) are never queried or returned.
+  const [
+    usersRes,
+    settingsRes,
+    tasksRes,
+    routinesRes,
+    reflectionsRes,
+    activeLinkCodesRes,
+    chatStatesRes
+  ] = await env.DB.batch([
+    env.DB.prepare(
+      `SELECT id, email, name, avatar_url, timezone,
+              telegram_chat_id, telegram_username, telegram_notifications_enabled,
+              morning_reminder_hour, evening_reminder_hour,
+              last_morning_sent_date, last_evening_sent_date, last_weekly_sent_date,
+              active_timer_json, created_at, updated_at
+       FROM users`
+    ),
+    env.DB.prepare(
+      `SELECT user_id, daily_goal_tasks, daily_goal_minutes, theme, updated_at
+       FROM user_settings`
+    ),
+    env.DB.prepare(
+      `SELECT user_id, date, actual_minutes, priority, category, status, created_at, completed_at
+       FROM tasks`
+    ),
+    env.DB.prepare(
+      `SELECT user_id, active
+       FROM routines`
+    ),
+    env.DB.prepare(
+      `SELECT user_id, date, mood, updated_at
+       FROM reflections`
+    ),
+    env.DB.prepare(
+      `SELECT COUNT(*) AS count
+       FROM telegram_link_codes
+       WHERE expires_at > ?`
+    ).bind(nowMs),
+    env.DB.prepare(
+      `SELECT COUNT(*) AS count
+       FROM telegram_chat_states`
+    )
+  ]);
+
+  const usersRows = usersRes?.results || [];
+  const settingsRows = settingsRes?.results || [];
+  const tasksRows = tasksRes?.results || [];
+  const routinesRows = routinesRes?.results || [];
+  const reflectionsRows = reflectionsRes?.results || [];
+  const activeTelegramLinkCodes = Number(activeLinkCodesRes?.results?.[0]?.count) || 0;
+  const telegramChatStates = Number(chatStatesRes?.results?.[0]?.count) || 0;
+
+  const settingsByUserId = new Map();
+  for (const sRow of settingsRows) {
+    if (sRow?.user_id) {
+      settingsByUserId.set(sRow.user_id, sRow);
+    }
+  }
+
+  const dailyBuckets = new Map();
+  const dailyDates = [];
+  for (let offset = -(rangeDays - 1); offset <= 0; offset += 1) {
+    const d = addDaysToDateKey(todayDate, offset);
+    dailyDates.push(d);
+    dailyBuckets.set(d, {
+      date: d,
+      activeUsers: 0,
+      newUsers: 0,
+      tasksTotal: 0,
+      tasksCompleted: 0,
+      focusMinutes: 0,
+      reflectionsCount: 0,
+      moodSum: 0,
+      moodCount: 0
+    });
+  }
+
+  const themes = { light: 0, dark: 0 };
+  const tzCounts = new Map();
+  let newUsersToday = 0;
+  let newUsers7d = 0;
+  let newUsers30d = 0;
+  let telegramLinkedUsers = 0;
+  let telegramNotificationsEnabledUsers = 0;
+  let activeTimersCount = 0;
+
+  const userAggById = new Map();
+
+  for (const uRow of usersRows) {
+    const formattedUser = formatUser(uRow, env);
+    const settingsRow = settingsByUserId.get(uRow.id) || null;
+    const formattedSettings = formatSettings(settingsRow);
+    const userTz = isValidTimeZone(uRow.timezone) ? uRow.timezone.trim() : DEFAULT_TIMEZONE;
+    const theme = formattedSettings.theme === 'dark' ? 'dark' : 'light';
+    themes[theme] += 1;
+    tzCounts.set(userTz, (tzCounts.get(userTz) || 0) + 1);
+
+    if (formattedUser.telegramLinked) {
+      telegramLinkedUsers += 1;
+      if (formattedUser.telegramNotificationsEnabled) {
+        telegramNotificationsEnabledUsers += 1;
+      }
+    }
+
+    const parsedTimer = safeJsonParse(uRow.active_timer_json, null);
+    let timerStatus = 'idle';
+    let timerMode = null;
+    if (parsedTimer && typeof parsedTimer === 'object') {
+      timerStatus = VALID_TIMER_STATUSES.has(parsedTimer.status) ? parsedTimer.status : 'idle';
+      timerMode = VALID_TIMER_MODES.has(parsedTimer.mode) ? parsedTimer.mode : 'pomodoro';
+      if (parsedTimer.status === 'running') {
+        activeTimersCount += 1;
+      }
+    }
+
+    const createdDate = toDateKey(uRow.created_at);
+    const updatedDate = toDateKey(uRow.updated_at);
+    if (createdDate) {
+      if (createdDate === todayDate) newUsersToday += 1;
+      if (createdDate >= start7d && createdDate <= todayDate) newUsers7d += 1;
+      if (createdDate >= start30d && createdDate <= todayDate) newUsers30d += 1;
+      const createBucket = dailyBuckets.get(createdDate);
+      if (createBucket) {
+        createBucket.newUsers += 1;
+      }
+    }
+
+    const activeDates = new Set();
+    if (createdDate) activeDates.add(createdDate);
+    if (updatedDate) activeDates.add(updatedDate);
+
+    const agg = {
+      uRow,
+      formattedUser,
+      formattedSettings,
+      userTz,
+      theme,
+      timerStatus,
+      timerMode,
+      activeDates,
+      maxActiveMs: -Infinity,
+      lastActiveAt: uRow.updated_at || uRow.created_at || null,
+      totalTasks: 0,
+      completedTasks: 0,
+      inProgressTasks: 0,
+      todoTasks: 0,
+      todayTasks: 0,
+      todayCompleted: 0,
+      last7dTasks: 0,
+      last7dCompleted: 0,
+      totalFocusMinutes: 0,
+      todayFocusMinutes: 0,
+      last7dFocusMinutes: 0,
+      routinesCount: 0,
+      activeRoutinesCount: 0,
+      reflectionsCount: 0,
+      moodSum: 0,
+      moodCount: 0
+    };
+
+    considerIsoTimestamp(agg, uRow.created_at);
+    considerIsoTimestamp(agg, uRow.updated_at);
+    if (settingsRow?.updated_at) {
+      considerIsoTimestamp(agg, settingsRow.updated_at);
+    }
+
+    userAggById.set(uRow.id, agg);
+  }
+
+  const categoryStats = new Map(
+    ADMIN_CATEGORY_ORDER.map((cat) => [cat, { category: cat, total: 0, completed: 0, focusMinutes: 0 }])
+  );
+  const priorityStats = new Map(
+    ADMIN_PRIORITY_ORDER.map((pri) => [pri, { priority: pri, total: 0, completed: 0 }])
+  );
+
+  let totalTasks = 0;
+  let completedTasks = 0;
+  let inProgressTasks = 0;
+  let todoTasks = 0;
+  let tasksToday = 0;
+  let completedToday = 0;
+  let totalFocusMinutes = 0;
+  let focusMinutesToday = 0;
+  let focusMinutes7d = 0;
+
+  for (const tRow of tasksRows) {
+    totalTasks += 1;
+    const status = VALID_STATUSES.has(tRow.status) ? tRow.status : 'todo';
+    const category = VALID_CATEGORIES.has(tRow.category) ? tRow.category : 'work';
+    const priority = VALID_PRIORITIES.has(tRow.priority) ? tRow.priority : 'medium';
+    const mins = Number.isFinite(Number(tRow.actual_minutes))
+      ? Math.max(0, Math.round(Number(tRow.actual_minutes)))
+      : 0;
+    const taskDate = isValidDateKey(tRow.date) ? tRow.date : null;
+    const isDone = status === 'done';
+
+    if (isDone) completedTasks += 1;
+    else if (status === 'in_progress') inProgressTasks += 1;
+    else todoTasks += 1;
+
+    totalFocusMinutes += mins;
+
+    const catEntry = categoryStats.get(category);
+    catEntry.total += 1;
+    if (isDone) catEntry.completed += 1;
+    catEntry.focusMinutes += mins;
+
+    const priEntry = priorityStats.get(priority);
+    priEntry.total += 1;
+    if (isDone) priEntry.completed += 1;
+
+    if (taskDate === todayDate) {
+      tasksToday += 1;
+      if (isDone) completedToday += 1;
+      focusMinutesToday += mins;
+    }
+    if (taskDate && taskDate >= start7d && taskDate <= todayDate) {
+      focusMinutes7d += mins;
+    }
+
+    if (taskDate) {
+      const bucket = dailyBuckets.get(taskDate);
+      if (bucket) {
+        bucket.tasksTotal += 1;
+        if (isDone) bucket.tasksCompleted += 1;
+        bucket.focusMinutes += mins;
+      }
+    }
+
+    const agg = userAggById.get(tRow.user_id);
+    if (agg) {
+      agg.totalTasks += 1;
+      if (isDone) agg.completedTasks += 1;
+      else if (status === 'in_progress') agg.inProgressTasks += 1;
+      else agg.todoTasks += 1;
+
+      agg.totalFocusMinutes += mins;
+
+      if (taskDate === todayDate) {
+        agg.todayTasks += 1;
+        if (isDone) agg.todayCompleted += 1;
+        agg.todayFocusMinutes += mins;
+      }
+      if (taskDate && taskDate >= start7d && taskDate <= todayDate) {
+        agg.last7dTasks += 1;
+        if (isDone) agg.last7dCompleted += 1;
+        agg.last7dFocusMinutes += mins;
+      }
+
+      if (taskDate) agg.activeDates.add(taskDate);
+      const createdDateKey = toDateKey(tRow.created_at);
+      if (createdDateKey) agg.activeDates.add(createdDateKey);
+      const completedDateKey = toDateKey(tRow.completed_at);
+      if (completedDateKey) agg.activeDates.add(completedDateKey);
+
+      considerIsoTimestamp(agg, tRow.created_at);
+      considerIsoTimestamp(agg, tRow.completed_at);
+    }
+  }
+
+  let totalRoutines = 0;
+  let activeRoutines = 0;
+  for (const rRow of routinesRows) {
+    totalRoutines += 1;
+    const isActive = Boolean(rRow.active);
+    if (isActive) activeRoutines += 1;
+    const agg = userAggById.get(rRow.user_id);
+    if (agg) {
+      agg.routinesCount += 1;
+      if (isActive) agg.activeRoutinesCount += 1;
+    }
+  }
+
+  let totalReflections = 0;
+  let globalMoodSum = 0;
+  let globalMoodCount = 0;
+
+  for (const refRow of reflectionsRows) {
+    totalReflections += 1;
+    const refDate = isValidDateKey(refRow.date) ? refRow.date : null;
+    const mood = parseValidMoodScore(refRow.mood);
+    if (mood !== null) {
+      globalMoodSum += mood;
+      globalMoodCount += 1;
+    }
+
+    if (refDate) {
+      const bucket = dailyBuckets.get(refDate);
+      if (bucket) {
+        bucket.reflectionsCount += 1;
+        if (mood !== null) {
+          bucket.moodSum += mood;
+          bucket.moodCount += 1;
+        }
+      }
+    }
+
+    const agg = userAggById.get(refRow.user_id);
+    if (agg) {
+      agg.reflectionsCount += 1;
+      if (mood !== null) {
+        agg.moodSum += mood;
+        agg.moodCount += 1;
+      }
+      if (refDate) agg.activeDates.add(refDate);
+      considerIsoTimestamp(agg, refRow.updated_at);
+    }
+  }
+
+  let activeUsersToday = 0;
+  let activeUsers7d = 0;
+  let activeUsers30d = 0;
+  const users = [];
+
+  for (const agg of userAggById.values()) {
+    let isActiveToday = false;
+    let isActive7d = false;
+    let isActive30d = false;
+    let activeDays14d = 0;
+    let latestNonFutureActiveDate = null;
+
+    for (const d of agg.activeDates) {
+      if (d === todayDate) isActiveToday = true;
+      if (d >= start7d && d <= todayDate) isActive7d = true;
+      if (d >= start14d && d <= todayDate) activeDays14d += 1;
+      if (d >= start30d && d <= todayDate) isActive30d = true;
+      if (d <= todayDate && (!latestNonFutureActiveDate || d > latestNonFutureActiveDate)) {
+        latestNonFutureActiveDate = d;
+      }
+      const bucket = dailyBuckets.get(d);
+      if (bucket) {
+        bucket.activeUsers += 1;
+      }
+    }
+
+    if (isActiveToday) activeUsersToday += 1;
+    if (isActive7d) activeUsers7d += 1;
+    if (isActive30d) activeUsers30d += 1;
+
+    const tsDate = toDateKey(agg.lastActiveAt);
+    let lastActiveDate = tsDate;
+    if (latestNonFutureActiveDate && (!lastActiveDate || latestNonFutureActiveDate > lastActiveDate)) {
+      lastActiveDate = latestNonFutureActiveDate;
+    }
+
+    const u = agg.formattedUser;
+    const uRow = agg.uRow;
+    const userCompletionRate = agg.totalTasks > 0
+      ? Math.round((agg.completedTasks / agg.totalTasks) * 100)
+      : 0;
+
+    users.push({
+      id: u.id,
+      name: u.name,
+      email: u.email,
+      avatarUrl: u.avatarUrl,
+      isAdmin: u.isAdmin,
+      timezone: agg.userTz,
+      theme: agg.theme,
+      dailyGoalTasks: agg.formattedSettings.dailyGoalTasks,
+      dailyGoalMinutes: agg.formattedSettings.dailyGoalMinutes,
+      createdAt: uRow.created_at || null,
+      updatedAt: uRow.updated_at || null,
+      lastActiveAt: agg.lastActiveAt,
+      lastActiveDate: lastActiveDate || null,
+      activeToday: isActiveToday,
+      active7d: isActive7d,
+      telegramLinked: u.telegramLinked,
+      telegramUsername: u.telegramUsername,
+      telegramNotificationsEnabled: u.telegramNotificationsEnabled,
+      morningReminderHour: u.morningReminderHour,
+      eveningReminderHour: u.eveningReminderHour,
+      lastMorningSentDate: uRow.last_morning_sent_date || null,
+      lastEveningSentDate: uRow.last_evening_sent_date || null,
+      lastWeeklySentDate: uRow.last_weekly_sent_date || null,
+      timerStatus: agg.timerStatus,
+      timerMode: agg.timerMode,
+      stats: {
+        totalTasks: agg.totalTasks,
+        completedTasks: agg.completedTasks,
+        inProgressTasks: agg.inProgressTasks,
+        todoTasks: agg.todoTasks,
+        completionRate: userCompletionRate,
+        todayTasks: agg.todayTasks,
+        todayCompleted: agg.todayCompleted,
+        last7dTasks: agg.last7dTasks,
+        last7dCompleted: agg.last7dCompleted,
+        activeDays14d,
+        totalFocusMinutes: agg.totalFocusMinutes,
+        todayFocusMinutes: agg.todayFocusMinutes,
+        last7dFocusMinutes: agg.last7dFocusMinutes,
+        routinesCount: agg.routinesCount,
+        activeRoutinesCount: agg.activeRoutinesCount,
+        reflectionsCount: agg.reflectionsCount,
+        averageMood: roundAverageMood(agg.moodSum, agg.moodCount)
+      }
+    });
+  }
+
+  users.sort((a, b) => {
+    const activeDiff = parseTimestampMs(b.lastActiveAt) - parseTimestampMs(a.lastActiveAt);
+    if (activeDiff !== 0) return activeDiff;
+    const createdDiff = parseTimestampMs(b.createdAt) - parseTimestampMs(a.createdAt);
+    if (createdDiff !== 0) return createdDiff;
+    return a.id < b.id ? -1 : (a.id > b.id ? 1 : 0);
+  });
+
+  const dailyUsage = dailyDates.map((d) => {
+    const b = dailyBuckets.get(d);
+    const rate = b.tasksTotal > 0 ? Math.round((b.tasksCompleted / b.tasksTotal) * 100) : 0;
+    return {
+      date: b.date,
+      activeUsers: b.activeUsers,
+      newUsers: b.newUsers,
+      tasksTotal: b.tasksTotal,
+      tasksCompleted: b.tasksCompleted,
+      completionRate: rate,
+      focusMinutes: b.focusMinutes,
+      reflectionsCount: b.reflectionsCount,
+      averageMood: roundAverageMood(b.moodSum, b.moodCount)
+    };
+  });
+
+  const timezones = Array.from(tzCounts.entries())
+    .map(([tz, count]) => ({ timezone: tz, users: count }))
+    .sort((a, b) => (b.users - a.users) || (a.timezone < b.timezone ? -1 : (a.timezone > b.timezone ? 1 : 0)));
+
+  const completionRate = totalTasks > 0 ? Math.round((completedTasks / totalTasks) * 100) : 0;
+
+  return jsonResponse({
+    ok: true,
+    generatedAt,
+    timezone,
+    todayDate,
+    rangeDays,
+    summary: {
+      totalUsers: usersRows.length,
+      activeUsersToday,
+      activeUsers7d,
+      activeUsers30d,
+      newUsersToday,
+      newUsers7d,
+      newUsers30d,
+      telegramLinkedUsers,
+      telegramNotificationsEnabledUsers,
+      activeTimersCount,
+      totalTasks,
+      completedTasks,
+      inProgressTasks,
+      todoTasks,
+      completionRate,
+      tasksToday,
+      completedToday,
+      totalFocusMinutes,
+      focusMinutesToday,
+      focusMinutes7d,
+      totalRoutines,
+      activeRoutines,
+      totalReflections,
+      averageMood: roundAverageMood(globalMoodSum, globalMoodCount)
+    },
+    dailyUsage,
+    breakdowns: {
+      categories: ADMIN_CATEGORY_ORDER.map((cat) => categoryStats.get(cat)),
+      priorities: ADMIN_PRIORITY_ORDER.map((pri) => priorityStats.get(pri)),
+      themes,
+      timezones,
+      systemTables: {
+        users: usersRows.length,
+        userSettings: settingsRows.length,
+        tasks: tasksRows.length,
+        routines: routinesRows.length,
+        reflections: reflectionsRows.length,
+        activeTelegramLinkCodes,
+        telegramChatStates
+      }
+    },
+    users
+  });
+}
+
+async function handleAdminDeleteUser(targetUserId, session, env) {
+  if (!targetUserId || typeof targetUserId !== 'string') {
+    return errorResponse(404, 'User not found', 'NOT_FOUND');
+  }
+
+  const targetRow = await env.DB.prepare('SELECT * FROM users WHERE id = ?')
+    .bind(targetUserId)
+    .first();
+  if (!targetRow) {
+    return errorResponse(404, 'User not found', 'NOT_FOUND');
+  }
+
+  if (targetRow.id === session.userId || isAdminUser(targetRow)) {
+    return errorResponse(400, 'Cannot delete the owner admin account', 'CANNOT_DELETE_ADMIN');
+  }
+
+  const stmts = [
+    env.DB.prepare('DELETE FROM tasks WHERE user_id = ?').bind(targetRow.id),
+    env.DB.prepare('DELETE FROM routines WHERE user_id = ?').bind(targetRow.id),
+    env.DB.prepare('DELETE FROM reflections WHERE user_id = ?').bind(targetRow.id),
+    env.DB.prepare('DELETE FROM user_settings WHERE user_id = ?').bind(targetRow.id),
+    env.DB.prepare('DELETE FROM telegram_link_codes WHERE user_id = ?').bind(targetRow.id)
+  ];
+  if (targetRow.telegram_chat_id) {
+    stmts.push(
+      env.DB.prepare('DELETE FROM telegram_chat_states WHERE chat_id = ?').bind(targetRow.telegram_chat_id)
+    );
+  }
+  stmts.push(env.DB.prepare('DELETE FROM users WHERE id = ?').bind(targetRow.id));
+
+  await env.DB.batch(stmts);
+  return jsonResponse({ ok: true, deletedUserId: targetRow.id });
+}
+
+const VALID_ADMIN_BROADCAST_TARGETS = new Set(['notifications_enabled', 'all_linked', 'single']);
+
+async function handleAdminTelegramBroadcast(request, env) {
+  if (!env?.TELEGRAM_BOT_TOKEN) {
+    return errorResponse(503, 'Telegram bot token is not configured', 'TELEGRAM_NOT_CONFIGURED');
+  }
+
+  const parsed = await readJsonBody(request);
+  if (!parsed.ok) {
+    return errorResponse(400, parsed.error, 'VALIDATION_ERROR');
+  }
+
+  const body = parsed.data;
+  if (typeof body.message !== 'string') {
+    return errorResponse(400, 'Announcement message must be a non-empty string', 'VALIDATION_ERROR');
+  }
+  const trimmedMessage = body.message.trim();
+  if (trimmedMessage.length < 1 || trimmedMessage.length > 1500) {
+    return errorResponse(400, 'Announcement message must be between 1 and 1500 characters', 'VALIDATION_ERROR');
+  }
+
+  const target = body.target === undefined || body.target === null || body.target === ''
+    ? 'notifications_enabled'
+    : body.target;
+  if (typeof target !== 'string' || !VALID_ADMIN_BROADCAST_TARGETS.has(target)) {
+    return errorResponse(
+      400,
+      'target must be "notifications_enabled", "all_linked", or "single"',
+      'VALIDATION_ERROR'
+    );
+  }
+
+  let singleUserId = null;
+  if (target === 'single') {
+    if (typeof body.userId !== 'string' || !body.userId.trim()) {
+      return errorResponse(400, 'userId is required when target is "single"', 'VALIDATION_ERROR');
+    }
+    singleUserId = body.userId.trim();
+  }
+
+  let recipientsStmt;
+  if (target === 'single') {
+    recipientsStmt = env.DB.prepare(
+      `SELECT id, telegram_chat_id
+       FROM users
+       WHERE telegram_chat_id IS NOT NULL
+         AND telegram_chat_id != ''
+         AND id = ?`
+    ).bind(singleUserId);
+  } else if (target === 'all_linked') {
+    recipientsStmt = env.DB.prepare(
+      `SELECT id, telegram_chat_id
+       FROM users
+       WHERE telegram_chat_id IS NOT NULL
+         AND telegram_chat_id != ''`
+    );
+  } else {
+    recipientsStmt = env.DB.prepare(
+      `SELECT id, telegram_chat_id
+       FROM users
+       WHERE telegram_chat_id IS NOT NULL
+         AND telegram_chat_id != ''
+         AND COALESCE(telegram_notifications_enabled, 1) = 1`
+    );
+  }
+
+  const recipientsRes = await recipientsStmt.all();
+  const recipients = recipientsRes?.results || [];
+
+  const origin = new URL(request.url).origin;
+  const appUrl = resolveTelegramAppUrl(origin);
+  const htmlText = `📢 <b>TaskFlow Announcement</b>\n\n${escapeHtml(trimmedMessage)}`;
+  const replyMarkup = {
+    inline_keyboard: [[{ text: '🌐 Open TaskFlow', web_app: { url: appUrl } }]]
+  };
+
+  let sent = 0;
+  let failed = 0;
+  for (const recipient of recipients) {
+    try {
+      const res = await sendTelegramMessage(
+        env.TELEGRAM_BOT_TOKEN,
+        recipient.telegram_chat_id,
+        htmlText,
+        replyMarkup
+      );
+      if (res && res.ok && res.payload?.ok !== false) {
+        sent += 1;
+      } else {
+        failed += 1;
+      }
+    } catch {
+      failed += 1;
+    }
+  }
+
+  return jsonResponse({
+    ok: true,
+    target,
+    targeted: recipients.length,
+    sent,
+    failed
+  });
+}
+
+/* ============================================================================
  * Main Router & Cloudflare Pages Entrypoints
  * ========================================================================== */
 
@@ -3399,6 +4110,30 @@ export async function handleApiRequest(request, env, ctx) {
     const session = await authenticateRequest(request, env);
     if (!session) {
       return errorResponse(401, 'Authentication required', 'UNAUTHORIZED');
+    }
+
+    if (segments.length === 3 && segments[1] === 'admin' && segments[2] === 'overview') {
+      if (method !== 'GET') return errorResponse(405, 'Method not allowed', 'METHOD_NOT_ALLOWED');
+      if (!isAdminUser(session.userRow)) {
+        return errorResponse(403, 'Admin access required', 'FORBIDDEN');
+      }
+      return handleAdminOverview(request, session, env);
+    }
+
+    if (segments.length === 4 && segments[1] === 'admin' && segments[2] === 'users') {
+      if (method !== 'DELETE') return errorResponse(405, 'Method not allowed', 'METHOD_NOT_ALLOWED');
+      if (!isAdminUser(session.userRow)) {
+        return errorResponse(403, 'Admin access required', 'FORBIDDEN');
+      }
+      return handleAdminDeleteUser(segments[3], session, env);
+    }
+
+    if (segments.length === 4 && segments[1] === 'admin' && segments[2] === 'telegram' && segments[3] === 'broadcast') {
+      if (method !== 'POST') return errorResponse(405, 'Method not allowed', 'METHOD_NOT_ALLOWED');
+      if (!isAdminUser(session.userRow)) {
+        return errorResponse(403, 'Admin access required', 'FORBIDDEN');
+      }
+      return handleAdminTelegramBroadcast(request, env);
     }
 
     if (segments.length === 2 && segments[1] === 'workspace') {

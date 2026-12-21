@@ -1,7 +1,7 @@
 /* TaskFlow PWA Service Worker — Caches static shell ONLY (never /api/*) */
 'use strict';
 
-var CACHE_NAME = 'taskflow-shell-v3';
+var CACHE_NAME = 'taskflow-shell-v4';
 var SHELL_ASSETS = [
   '/',
   '/index.html',
@@ -12,11 +12,13 @@ var SHELL_ASSETS = [
   '/css/layout.css',
   '/css/components.css',
   '/css/analytics.css',
+  '/css/admin.css',
   '/js/state.js',
   '/js/timer.js',
   '/js/tasks-ui.js',
   '/js/routines-ui.js',
   '/js/analytics-ui.js',
+  '/js/admin-ui.js',
   '/js/auth-ui.js',
   '/js/app.js',
   '/icons/icon.svg',
