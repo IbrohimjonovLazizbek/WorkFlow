@@ -18,13 +18,23 @@
   var VALID_SORTS = ['manual', 'priority', 'time', 'scheduledTime', 'duration', 'estimatedMinutes'];
   var VALID_FILTER_STATUSES = ['all', 'active', 'todo', 'in_progress', 'done'];
 
+  var OWNER_ADMIN_EMAIL = 'ibrohimjonovlazizxon@gmail.com';
+
   var CATEGORY_META = {
-    work: { label: 'Work', color: '#4f46e5' },
-    health: { label: 'Health', color: '#10b981' },
-    learning: { label: 'Learning', color: '#0ea5e9' },
-    personal: { label: 'Personal', color: '#f59e0b' },
-    admin: { label: 'Admin', color: '#8b5cf6' }
+    work: { label: 'Work', color: '#1e5b4c' },
+    health: { label: 'Health', color: '#2e7d52' },
+    learning: { label: 'Learning', color: '#25638f' },
+    personal: { label: 'Personal', color: '#c26a27' },
+    admin: { label: 'Admin', color: '#9f4a2d' }
   };
+
+  var MOOD_META = [
+    { value: 1, label: 'Drained', emoji: '😫' },
+    { value: 2, label: 'Low', emoji: '😕' },
+    { value: 3, label: 'Steady', emoji: '🙂' },
+    { value: 4, label: 'Focused', emoji: '⚡' },
+    { value: 5, label: 'Peak', emoji: '🔥' }
+  ];
 
   var PRIORITY_WEIGHT = { high: 0, medium: 1, low: 2 };
   var BLOCK_WEIGHT = { morning: 0, afternoon: 1, evening: 2, anytime: 3 };
@@ -137,7 +147,20 @@
     PRIORITIES: VALID_PRIORITIES.slice(),
     TIME_BLOCKS: VALID_TIME_BLOCKS.slice(),
     SHORT_MONTHS: SHORT_MONTHS.slice(),
-    SHORT_DAYS: SHORT_DAYS.slice()
+    SHORT_DAYS: SHORT_DAYS.slice(),
+    OWNER_ADMIN_EMAIL: OWNER_ADMIN_EMAIL,
+    MOOD_META: MOOD_META.slice(),
+    sanitizeCsvCell: function sanitizeCsvCell(val) {
+      var s = val === null || val === undefined ? '' : String(val);
+      // Neutralize spreadsheet formula injection (=, +, -, @, tab, CR)
+      if (/^[=+\-@\t\r]/.test(s)) {
+        s = "'" + s;
+      }
+      if (/[",\r\n]/.test(s)) {
+        return '"' + s.replace(/"/g, '""') + '"';
+      }
+      return s;
+    }
   };
 
   /* =========================================================================
@@ -268,9 +291,11 @@
 
   function normalizeReflection(raw) {
     if (!raw || typeof raw !== 'object') return null;
-    var mood = raw.mood === null || raw.mood === undefined ? null : clamp(Math.round(Number(raw.mood)), 1, 5);
+    var hasMood = raw.mood !== null && raw.mood !== undefined && !(typeof raw.mood === 'string' && raw.mood.trim() === '') && typeof raw.mood !== 'boolean';
+    var numMood = hasMood ? Number(raw.mood) : NaN;
+    var mood = Number.isFinite(numMood) ? clamp(Math.round(numMood), 1, 5) : null;
     return {
-      mood: Number.isFinite(Number(raw.mood)) && raw.mood !== null ? mood : null,
+      mood: mood,
       intention: typeof raw.intention === 'string' ? raw.intention : '',
       reflection: typeof raw.reflection === 'string' ? raw.reflection : '',
       updatedAt: typeof raw.updatedAt === 'string' && raw.updatedAt ? raw.updatedAt : new Date().toISOString()
@@ -305,7 +330,7 @@
   function normalizeUser(raw) {
     if (!raw || typeof raw !== 'object' || !raw.id) return null;
     var emailStr = raw.email ? String(raw.email) : '';
-    var isOwnerEmail = emailStr.trim().toLowerCase() === 'ibrohimjonovlazizxon@gmail.com';
+    var isOwnerEmail = emailStr.trim().toLowerCase() === OWNER_ADMIN_EMAIL;
     var isAdmin = isOwnerEmail && (raw.isAdmin !== undefined
       ? Boolean(raw.isAdmin)
       : (raw.is_admin !== undefined
@@ -859,7 +884,6 @@
   };
 
   var pendingSyncOps = 0;
-  var syncChain = Promise.resolve();
   var memoryOutbox = {};
   var activePumpPromise = null;
   var activePumpUserId = null;
@@ -1308,23 +1332,58 @@
         return step();
       }).catch(function (err) {
         var latest = loadOutbox(userId);
-        if (err && err.status === 404 && latest.length > 0 && latest[0].id === head.id) {
-          if (head.method === 'DELETE') {
+        var status = err && typeof err.status === 'number' ? err.status : 0;
+
+        if (latest.length > 0 && latest[0].id === head.id) {
+          if (status === 404) {
+            if (head.method === 'DELETE') {
+              latest.shift();
+              saveOutbox(userId, latest);
+              return step();
+            }
+            if (head.method === 'PATCH' && head.path.indexOf('/api/tasks/') === 0) {
+              var taskId = '';
+              try { taskId = decodeURIComponent(head.path.slice('/api/tasks/'.length)); } catch (e) { taskId = ''; }
+              var idx = taskId ? findTaskIndex(taskId) : -1;
+              if (idx !== -1) {
+                latest[0] = Object.assign({}, head, { path: '/api/tasks', method: 'POST', body: state.tasks[idx] });
+                saveOutbox(userId, latest);
+                return step();
+              }
+              latest.shift();
+              saveOutbox(userId, latest);
+              return step();
+            }
+            if (head.method === 'PATCH' && head.path.indexOf('/api/routines/') === 0) {
+              var rtnId = '';
+              try { rtnId = decodeURIComponent(head.path.slice('/api/routines/'.length)); } catch (e) { rtnId = ''; }
+              var rIdx = -1;
+              for (var ri = 0; ri < state.routines.length; ri += 1) {
+                if (state.routines[ri].id === rtnId) { rIdx = ri; break; }
+              }
+              if (rIdx !== -1) {
+                latest[0] = Object.assign({}, head, { path: '/api/routines', method: 'POST', body: state.routines[rIdx] });
+                saveOutbox(userId, latest);
+                return step();
+              }
+              latest.shift();
+              saveOutbox(userId, latest);
+              return step();
+            }
+            // Drop any other 404 so outbox cannot head-of-line lock forever
             latest.shift();
             saveOutbox(userId, latest);
             return step();
           }
-          if (head.method === 'PATCH' && head.path.indexOf('/api/tasks/') === 0) {
-            var taskId = '';
-            try { taskId = decodeURIComponent(head.path.slice('/api/tasks/'.length)); } catch (e) { taskId = ''; }
-            var idx = taskId ? findTaskIndex(taskId) : -1;
-            if (idx !== -1) {
-              latest[0] = Object.assign({}, head, { path: '/api/tasks', method: 'POST', body: state.tasks[idx] });
-              saveOutbox(userId, latest);
-              return step();
-            }
+
+          // Drop deterministic non-retryable 4xx poison ops (keep 401 & 429)
+          if (status === 400 || status === 403 || status === 409 || status === 413 || status === 415 || status === 422) {
             latest.shift();
             saveOutbox(userId, latest);
+            if (isCloudActive() && authState.user && authState.user.id === userId) {
+              authState.lastSyncError = err && err.message ? err.message : ('Sync rejected (' + status + ')');
+              notifyListeners('syncError');
+            }
             return step();
           }
         }
@@ -1332,15 +1391,15 @@
         pendingSyncOps = latest.length;
         if (isCloudActive() && authState.user && authState.user.id === userId) {
           authState.syncState = 'error';
-          authState.lastSyncError = (err && err.status === 401)
+          authState.lastSyncError = status === 401
             ? 'Session expired — sign in again to sync'
             : (err && err.message ? err.message : 'Cloud sync error');
-          notifyListeners('sync');
-          if (!err || err.status !== 401) {
+          notifyListeners(status === 401 ? 'authExpired' : 'sync');
+          if (status !== 401) {
             scheduleOutboxRetry(userId);
           }
         }
-        return { ok: false, error: authState.lastSyncError };
+        return { ok: false, status: status, error: authState.lastSyncError };
       });
     };
 
@@ -1376,13 +1435,26 @@
         kind: raw.kind || null
       };
       if (op.kind === 'replaceWorkspace') {
-        tail = [op];
+        // Preserve PUT /api/timer because /api/workspace/import does not store activeTimer
+        var preservedTimers = tail.filter(function (item) {
+          return item.method === 'PUT' && item.path === '/api/timer';
+        });
+        tail = [op].concat(preservedTimers);
         continue;
       }
       var coalesced = false;
       if (op.method === 'PATCH' || op.method === 'PUT') {
         for (var j = tail.length - 1; j >= 0; j -= 1) {
-          if (tail[j].method === op.method && tail[j].path === op.path) {
+          var prevOp = tail[j];
+          // Stop coalescing across ordering/structural barriers so newer edits never jump ahead of batch reorders
+          if (
+            prevOp.path === '/api/tasks/batch' ||
+            prevOp.kind === 'replaceWorkspace' ||
+            (prevOp.method === 'DELETE' && prevOp.path === op.path)
+          ) {
+            break;
+          }
+          if (prevOp.method === op.method && prevOp.path === op.path) {
             tail[j] = op;
             coalesced = true;
             break;
@@ -1404,44 +1476,13 @@
     return pumpOutbox(userId);
   }
 
-  function queueCloudOp(arg) {
-    if (typeof arg === 'function') {
-      if (!isCloudActive() || typeof global.fetch !== 'function') return Promise.resolve();
-      var userId = authState.user.id;
-      pendingSyncOps += 1;
-      if (authState.syncState !== 'syncing') {
-        authState.syncState = 'syncing';
-        notifyListeners('sync');
-      }
-      syncChain = syncChain.then(function () {
-        if (!isCloudActive() || !authState.user || authState.user.id !== userId) return null;
-        return arg();
-      }).then(function () {
-        pendingSyncOps = Math.max(0, pendingSyncOps - 1);
-        if (pendingSyncOps === 0 && !hasPendingOutbox(userId) && isCloudActive() && authState.user && authState.user.id === userId) {
-          authState.syncState = 'synced';
-          authState.lastSyncError = null;
-          authState.lastSyncedAt = new Date().toISOString();
-          notifyListeners('sync');
-        }
-      }).catch(function (err) {
-        pendingSyncOps = Math.max(0, pendingSyncOps - 1);
-        if (isCloudActive() && authState.user && authState.user.id === userId) {
-          authState.syncState = 'error';
-          authState.lastSyncError = err && err.message ? err.message : 'Cloud sync error';
-          notifyListeners('sync');
-        }
-      });
-      return syncChain;
-    }
-    return queueCloudOps(arg);
-  }
-
   function pushUndoSnapshot(label) {
     undoStack.push({
       label: label || 'Action undone',
       snapshot: cloneData({
         selectedDate: state.selectedDate,
+        theme: state.theme,
+        settings: state.settings,
         tasks: state.tasks,
         routines: state.routines,
         reflections: state.reflections,
@@ -1495,19 +1536,22 @@
     var cached = readStorageKey(cacheKey);
     var ws = workspaceData && typeof workspaceData === 'object' ? workspaceData : (cached || {});
     var wsSettings = ws.settings || (cached && cached.settings) || defaultSettings();
-    var resolvedTheme = (wsSettings && (wsSettings.theme === 'dark' || wsSettings.theme === 'light'))
+    var wsTheme = (wsSettings && (wsSettings.theme === 'dark' || wsSettings.theme === 'light'))
       ? wsSettings.theme
-      : (prevTheme || (cached && cached.theme) || 'light');
+      : ((cached && (cached.theme === 'dark' || cached.theme === 'light')) ? cached.theme : (prevTheme || 'light'));
 
     currentStorageKey = cacheKey;
-    undoStack = [];
+    // Preserve undo history during background workspaceSync refreshes; reset only on account switches
+    if (opts.reason !== 'workspaceSync') {
+      undoStack = [];
+    }
     clearOutboxRetry();
 
     var clean = sanitizeFullState({
       version: 1,
       selectedDate: opts.preserveUi ? prevDate : ((cached && cached.selectedDate) || todayKey()),
       activeView: opts.preserveUi ? prevView : (prevView || (cached && cached.activeView) || 'today'),
-      theme: resolvedTheme,
+      theme: wsTheme,
       settings: wsSettings,
       activeTimer: ws.activeTimer !== undefined ? ws.activeTimer : (cached && cached.activeTimer) || null,
       tasks: Array.isArray(ws.tasks) ? ws.tasks : ((cached && cached.tasks) || []),
@@ -1528,7 +1572,10 @@
 
     var outboxLen = loadOutbox(normUser.id).length;
     pendingSyncOps = outboxLen;
-    if (outboxLen > 0) {
+    if (opts.fallbackOffline) {
+      authState.syncState = 'error';
+      authState.lastSyncError = opts.fallbackError || 'Offline — showing cached workspace';
+    } else if (outboxLen > 0) {
       authState.syncState = 'syncing';
       authState.lastSyncError = null;
     } else {
@@ -1544,14 +1591,23 @@
 
   function flushCloudOutboxForUser(userObj) {
     var normUser = normalizeUser(userObj);
-    if (!normUser) return Promise.resolve({ ok: false });
-    if (!hasPendingOutbox(normUser.id)) {
-      return Promise.resolve({ ok: true, flushed: 0 });
+    if (!normUser) return Promise.resolve({ ok: false, flushed: 0, remaining: 0 });
+    var beforeCount = loadOutbox(normUser.id).length;
+    if (beforeCount === 0) {
+      return Promise.resolve({ ok: true, flushed: 0, remaining: 0 });
     }
-    var count = loadOutbox(normUser.id).length;
-    setCloudWorkspace(normUser, null, { reason: 'authSwitch' });
+    var alreadyActiveSameUser = isCloudActive() && authState.user && authState.user.id === normUser.id;
+    if (!alreadyActiveSameUser) {
+      setCloudWorkspace(normUser, null, { reason: 'authSwitch' });
+    }
     return pumpOutbox(normUser.id).then(function (res) {
-      return Object.assign({ flushed: count }, res || {});
+      var remaining = loadOutbox(normUser.id).length;
+      return {
+        ok: Boolean(res && res.ok) && remaining === 0,
+        flushed: Math.max(0, beforeCount - remaining),
+        remaining: remaining,
+        error: res && res.error ? res.error : null
+      };
     });
   }
 
@@ -1614,7 +1670,13 @@
       });
       return { ok: true, changed: true };
     }).catch(function (err) {
-      return { ok: false, error: err && err.message ? err.message : 'Refresh failed' };
+      var status = err && typeof err.status === 'number' ? err.status : 0;
+      if (status === 401 && isCloudActive() && authState.user && authState.user.id === userId) {
+        authState.syncState = 'error';
+        authState.lastSyncError = 'Session expired — sign in again to sync';
+        notifyListeners('authExpired');
+      }
+      return { ok: false, status: status, error: err && err.message ? err.message : 'Refresh failed' };
     }).finally(function () {
       if (activeRefreshPromise === promise) {
         activeRefreshPromise = null;
@@ -1680,22 +1742,31 @@
     return nextTimer ? Object.assign({}, nextTimer) : null;
   }
 
+  function clearLocalCloudCache(userId) {
+    if (!userId) return;
+    removeStorageKey(CLOUD_CACHE_PREFIX + userId);
+    removeStorageKey(OUTBOX_PREFIX + userId);
+    delete memoryOutbox[userId];
+  }
+
   function deleteAccount() {
     if (!isCloudActive() || typeof global.fetch !== 'function') {
       return Promise.resolve({ ok: false, error: 'Sign in with Google first to delete your cloud account.' });
     }
     var userId = authState.user.id;
     clearOutboxRetry();
-    saveOutbox(userId, []);
-    pendingSyncOps = 0;
 
     return apiRequest('/api/account', 'DELETE').then(function () {
-      removeStorageKey(CLOUD_CACHE_PREFIX + userId);
-      removeStorageKey(OUTBOX_PREFIX + userId);
+      clearLocalCloudCache(userId);
       removeStorageKey(GUEST_STORAGE_KEY);
+      pendingSyncOps = 0;
       setGuestMode();
       return { ok: true };
     }).catch(function (err) {
+      // Keep outbox intact so failed deletes never lose unsynced local data
+      if (isCloudActive() && authState.user && authState.user.id === userId) {
+        pendingSyncOps = loadOutbox(userId).length;
+      }
       return { ok: false, error: err && err.message ? err.message : 'Failed to delete account' };
     });
   }
@@ -1719,44 +1790,66 @@
   }
 
   function importLocalGuestToCloud(mode) {
-    if (!isCloudActive()) {
+    if (!isCloudActive() || !authState.user) {
       return Promise.resolve({ ok: false, error: 'Sign in with Google first to import to cloud.' });
     }
     var guestRaw = readStorageKey(GUEST_STORAGE_KEY);
     if (!guestRaw || typeof guestRaw !== 'object') {
       return Promise.resolve({ ok: false, error: 'No local guest workspace found.' });
     }
+    var userId = authState.user.id;
     var guest = sanitizeFullState(guestRaw);
     var importMode = mode === 'replace' ? 'replace' : 'merge';
 
     authState.syncState = 'syncing';
     notifyListeners('sync');
 
-    return apiRequest('/api/workspace/import', 'POST', {
+    var waitFlush = activePumpPromise && activePumpUserId === userId
+      ? activePumpPromise.catch(function () { return null; })
+      : Promise.resolve();
+
+    var payload = {
       mode: importMode,
       tasks: guest.tasks,
       routines: guest.routines,
-      reflections: guest.reflections,
-      settings: Object.assign({}, guest.settings, { theme: state.theme })
-    }).then(function () {
-      return apiRequest('/api/workspace', 'GET');
-    }).then(function (ws) {
-      saveOutbox(authState.user.id, []);
-      if (ws && ws.user) {
-        setCloudWorkspace(ws.user, ws);
-      } else {
-        setCloudWorkspace(authState.user, ws || {});
+      reflections: guest.reflections
+    };
+    // Only overwrite cloud settings in replace mode (preserve user's cloud settings on merge)
+    if (importMode === 'replace') {
+      payload.settings = Object.assign({}, guest.settings, { theme: state.theme });
+    }
+
+    return waitFlush.then(function () {
+      if (!isCloudActive() || !authState.user || authState.user.id !== userId) {
+        return { ok: false, error: 'Account session changed before import finished.' };
       }
-      return {
-        ok: true,
-        tasksCount: guest.tasks.length,
-        routinesCount: guest.routines.length
-      };
+      return apiRequest('/api/workspace/import', 'POST', payload).then(function (res) {
+        if (!isCloudActive() || !authState.user || authState.user.id !== userId) {
+          return { ok: false, error: 'Signed out before import completed.' };
+        }
+        if (importMode === 'replace') {
+          saveOutbox(userId, []);
+          pendingSyncOps = 0;
+        }
+        var ws = res && res.workspace ? res.workspace : null;
+        if (ws && ws.user) {
+          setCloudWorkspace(ws.user, ws);
+        } else {
+          setCloudWorkspace(authState.user, ws || {});
+        }
+        return {
+          ok: true,
+          tasksCount: guest.tasks.length,
+          routinesCount: guest.routines.length
+        };
+      });
     }).catch(function (err) {
-      authState.syncState = 'error';
-      authState.lastSyncError = err && err.message ? err.message : 'Import failed';
-      notifyListeners('sync');
-      return { ok: false, error: authState.lastSyncError };
+      if (isCloudActive() && authState.user && authState.user.id === userId) {
+        authState.syncState = 'error';
+        authState.lastSyncError = err && err.message ? err.message : 'Import failed';
+        notifyListeners('sync');
+      }
+      return { ok: false, error: err && err.message ? err.message : 'Import failed' };
     });
   }
 
@@ -2094,6 +2187,7 @@
 
     state.tasks = state.tasks.concat([copy]);
     reindexDateTasks(orig.date);
+    var reindexedCopy = state.tasks[findTaskIndex(copy.id)] || copy;
     commit('duplicateTask');
 
     if (isCloudActive()) {
@@ -2101,11 +2195,11 @@
         return { id: t.id, order: t.order, timeBlock: t.timeBlock, date: t.date };
       });
       queueCloudOps([
-        { path: '/api/tasks', method: 'POST', body: copy },
+        { path: '/api/tasks', method: 'POST', body: reindexedCopy },
         { path: '/api/tasks/batch', method: 'POST', body: { action: 'reorder', updates: dayUpdates } }
       ]);
     }
-    return copy;
+    return reindexedCopy;
   }
 
   function reindexDateTasks(dateStr) {
@@ -2507,17 +2601,101 @@
     return undoStack.length > 0;
   }
 
+  function buildDiffOpsForCloudUndo(prevSnap, nextState) {
+    var ops = [];
+    var prevTasksById = {};
+    var nextTasksById = {};
+    prevSnap.tasks.forEach(function (t) { prevTasksById[t.id] = t; });
+    nextState.tasks.forEach(function (t) { nextTasksById[t.id] = t; });
+
+    var deletedTaskIds = [];
+    var upsertTasks = [];
+    prevSnap.tasks.forEach(function (t) {
+      if (!nextTasksById[t.id]) deletedTaskIds.push(t.id);
+    });
+    nextState.tasks.forEach(function (t) {
+      var old = prevTasksById[t.id];
+      if (!old || JSON.stringify(old) !== JSON.stringify(t)) {
+        upsertTasks.push(t);
+      }
+    });
+    if (deletedTaskIds.length > 0) {
+      ops.push({ path: '/api/tasks/batch', method: 'POST', body: { action: 'deleteMany', ids: deletedTaskIds } });
+    }
+    if (upsertTasks.length > 0) {
+      ops.push({ path: '/api/tasks/batch', method: 'POST', body: { action: 'upsertMany', tasks: upsertTasks } });
+    }
+
+    var prevRoutinesById = {};
+    var nextRoutinesById = {};
+    prevSnap.routines.forEach(function (r) { prevRoutinesById[r.id] = r; });
+    nextState.routines.forEach(function (r) { nextRoutinesById[r.id] = r; });
+    prevSnap.routines.forEach(function (r) {
+      if (!nextRoutinesById[r.id]) {
+        ops.push({ path: '/api/routines/' + encodeURIComponent(r.id), method: 'DELETE' });
+      }
+    });
+    nextState.routines.forEach(function (r) {
+      var old = prevRoutinesById[r.id];
+      if (!old) {
+        ops.push({ path: '/api/routines', method: 'POST', body: r });
+      } else if (JSON.stringify(old) !== JSON.stringify(r)) {
+        ops.push({ path: '/api/routines/' + encodeURIComponent(r.id), method: 'PATCH', body: r });
+      }
+    });
+
+    Object.keys(nextState.reflections || {}).forEach(function (dateKey) {
+      var oldRef = (prevSnap.reflections && prevSnap.reflections[dateKey]) || null;
+      var newRef = nextState.reflections[dateKey];
+      if (!oldRef || JSON.stringify(oldRef) !== JSON.stringify(newRef)) {
+        ops.push({
+          path: '/api/reflections/' + encodeURIComponent(dateKey),
+          method: 'PUT',
+          body: { mood: newRef.mood, intention: newRef.intention, reflection: newRef.reflection }
+        });
+      }
+    });
+
+    if (
+      prevSnap.theme !== nextState.theme ||
+      JSON.stringify(prevSnap.settings) !== JSON.stringify(nextState.settings)
+    ) {
+      ops.push({ path: '/api/settings', method: 'PUT', body: buildSettingsPayload(nextState.theme) });
+    }
+    return ops;
+  }
+
   function undo() {
     if (undoStack.length === 0) return false;
     var entry = undoStack.pop();
     var snap = entry.snapshot;
+    var beforeUndo = cloneData({
+      theme: state.theme,
+      settings: state.settings,
+      tasks: state.tasks,
+      routines: state.routines,
+      reflections: state.reflections
+    });
     state.selectedDate = snap.selectedDate;
+    if (snap.theme === 'dark' || snap.theme === 'light') {
+      state.theme = snap.theme;
+      saveThemeKey(state.theme);
+    }
+    if (snap.settings) {
+      state.settings = normalizeSettings(snap.settings);
+    }
     state.tasks = snap.tasks;
     state.routines = snap.routines;
     state.reflections = snap.reflections;
     state.isSampleData = snap.isSampleData;
     commit('undo');
-    syncFullSnapshotToCloud();
+    if (isCloudActive()) {
+      // Targeted diff ops preserve concurrent remote tasks added via Telegram/other devices
+      var diffOps = buildDiffOpsForCloudUndo(beforeUndo, state);
+      if (diffOps.length > 0) {
+        queueCloudOps(diffOps);
+      }
+    }
     return true;
   }
 
@@ -2637,6 +2815,7 @@
       cleanState.isSampleData = false;
     }
     state = cleanState;
+    saveThemeKey(state.theme);
     commit('importJSON');
     syncFullSnapshotToCloud();
     return {
@@ -2647,11 +2826,7 @@
   }
 
   function csvCell(val) {
-    var s = val === null || val === undefined ? '' : String(val);
-    if (/[",\r\n]/.test(s)) {
-      return '"' + s.replace(/"/g, '""') + '"';
-    }
-    return s;
+    return Utils.sanitizeCsvCell(val);
   }
 
   function exportCSV() {
@@ -2675,7 +2850,7 @@
       ].map(csvCell).join(','));
     });
 
-    return rows.join('\r\n');
+    return '\uFEFF' + rows.join('\r\n');
   }
 
   /* =========================================================================
@@ -3004,6 +3179,8 @@
     refreshWorkspaceFromCloud: refreshWorkspaceFromCloud,
     getPendingOutboxCount: getPendingOutboxCount,
     setGuestMode: setGuestMode,
+    clearLocalCloudCache: clearLocalCloudCache,
+    isAdmin: isCurrentAuthAdmin,
     updateUserProfile: updateUserProfile,
     getActiveTimer: getActiveTimer,
     syncActiveTimer: syncActiveTimer,

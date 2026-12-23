@@ -4,33 +4,17 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="color-scheme" content="light dark">
-  <meta name="theme-color" content="#4f46e5">
+  <meta name="theme-color" content="#1e5b4c">
   <title>Privacy Policy — TaskFlow</title>
   <link rel="icon" type="image/svg+xml" href="/icons/icon.svg">
   <link rel="manifest" href="/manifest.webmanifest">
-  <script>
-    (function () {
-      try {
-        var t = localStorage.getItem('taskflow_active_theme');
-        if (t !== 'dark' && t !== 'light') {
-          var raw = localStorage.getItem('taskflow_state_v1');
-          if (raw) {
-            var parsed = JSON.parse(raw);
-            if (parsed && (parsed.theme === 'dark' || parsed.theme === 'light')) t = parsed.theme;
-          }
-        }
-        if (t === 'dark' || t === 'light') {
-          document.documentElement.setAttribute('data-theme', t);
-        }
-      } catch (e) {}
-    })();
-  </script>
+  <script src="/js/theme-init.js"></script>
   <link rel="stylesheet" href="css/tokens.css">
   <link rel="stylesheet" href="css/base.css">
   <style>
     body {
       min-height: 100vh;
-      background-color: var(--bg-app);
+      background-color: var(--bg-canvas);
       color: var(--text-primary);
       padding: var(--space-6) var(--space-4);
     }
@@ -39,8 +23,9 @@
       margin: 0 auto;
       background-color: var(--bg-surface);
       border: 1px solid var(--border-subtle);
+      border-top: 3px solid var(--accent);
       border-radius: var(--radius-xl);
-      box-shadow: var(--shadow-lg);
+      box-shadow: var(--shadow-md);
       padding: var(--space-8) var(--space-6);
     }
     .privacy-top {
@@ -62,8 +47,8 @@
       width: 38px;
       height: 38px;
       border-radius: var(--radius-md);
-      background: linear-gradient(135deg, #4f46e5, #6366f1);
-      color: #ffffff;
+      background-color: var(--accent);
+      color: var(--text-on-accent);
       display: inline-flex;
       align-items: center;
       justify-content: center;
@@ -94,6 +79,7 @@
     .privacy-back:hover {
       border-color: var(--accent-border);
       color: var(--accent-text);
+      text-decoration: none;
     }
     h1 {
       font-size: var(--text-2xl);
@@ -122,6 +108,7 @@
       color: var(--text-secondary);
     }
     .privacy-section ul {
+      list-style: disc;
       padding-left: var(--space-5);
       margin-top: var(--space-2);
       display: flex;
@@ -133,6 +120,7 @@
       border-radius: var(--radius-md);
       background-color: var(--bg-surface-subtle);
       border: 1px solid var(--border-subtle);
+      border-left: 3px solid var(--accent);
       margin-top: var(--space-3);
     }
     @media (max-width: 540px) {
@@ -151,7 +139,7 @@
       <div class="privacy-brand">
         <span class="privacy-logo" aria-hidden="true">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
-            <path d="M5 12.5l4.2 4.2L19 7" stroke="#ffffff" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+            <path d="M5 12.5l4.2 4.2L19 7" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
           </svg>
         </span>
         <div>
@@ -163,7 +151,7 @@
     </header>
 
     <h1>Privacy Policy</h1>
-    <p class="privacy-updated">Last updated: November 2026 &middot; workflow.myclass.uz</p>
+    <p class="privacy-updated">Last updated: December 2026 &middot; workflow.myclass.uz</p>
 
     <section class="privacy-section">
       <h2>1. Local Guest Mode vs. Cloud Cabinet</h2>
@@ -174,8 +162,8 @@
       <h2>2. Google Sign-In Data We Access</h2>
       <p>When you choose <strong>Continue with Google</strong>, TaskFlow requests only minimal identity scopes (<code class="kbd">openid</code>, <code class="kbd">email</code>, <code class="kbd">profile</code>):</p>
       <ul>
-        <li>Your Google user ID, email address, display name, and profile photo URL to create your isolated Personal Cabinet.</li>
-        <li>A signed <code class="kbd">HttpOnly</code> session cookie (<code class="kbd">tf_session</code>) so your requests remain authenticated.</li>
+        <li>Your Google user ID, verified email address, display name, and profile photo URL to create your isolated Personal Cabinet.</li>
+        <li>A signed <code class="kbd">HttpOnly</code> session cookie (<code class="kbd">tf_session</code>) with server-side revocation on sign-out so your requests remain authenticated.</li>
         <li>TaskFlow does <strong>not</strong> read your Gmail, Google Drive, Calendar, or Contacts.</li>
       </ul>
     </section>
@@ -186,18 +174,23 @@
       <ul>
         <li>Tasks, subtasks, notes, completion comments, priorities, scheduled times, and focus time logged.</li>
         <li>Daily routines, reflection entries (mood ratings, intentions, notes), and active focus timer state for cross-device sync.</li>
-        <li>Workspace preferences (theme, daily goals, timezone, reminder schedule).</li>
+        <li>Workspace preferences (theme, daily goals, timezone, reminder schedule) and last active timestamp.</li>
       </ul>
     </section>
 
     <section class="privacy-section">
-      <h2>4. Optional Telegram Integration</h2>
-      <p>If you choose to link <code class="kbd">@myown_workflowbot</code> inside Personal Cabinet, we store your Telegram chat ID and username solely to send your requested agendas, scheduled task reminders, focus completion alerts, weekly Sunday scorecards, and interactive updates for your own tasks. You can tap <strong>Unlink</strong> inside Personal Cabinet at any time to stop all Telegram messages immediately.</p>
+      <h2>4. Owner Operational Telemetry</h2>
+      <p>To monitor service health and adoption, the application owner can view <strong>aggregate usage counts only</strong> (account profile basics, active/inactive status, task/focus/routine totals, mood averages, theme/timezone distribution, and Telegram pairing status). The owner admin console never displays your private task titles, notes, completion comments, routine titles, or reflection text.</p>
     </section>
 
     <section class="privacy-section">
-      <h2>5. Export &amp; Permanent Account Deletion</h2>
-      <p>Your data belongs exclusively to you. You never share data with other users, advertisers, or third-party brokers.</p>
+      <h2>5. Optional Telegram Integration &amp; Announcements</h2>
+      <p>If you choose to link <code class="kbd">@myown_workflowbot</code> inside Personal Cabinet, we store your Telegram chat ID and username to send your requested agendas, scheduled task reminders, focus completion alerts, weekly Sunday scorecards, interactive updates for your own tasks, and occasional service announcements sent by the application owner. You can disable briefings or tap <strong>Unlink</strong> inside Personal Cabinet at any time to stop all Telegram messages immediately.</p>
+    </section>
+
+    <section class="privacy-section">
+      <h2>6. Export &amp; Permanent Account Deletion</h2>
+      <p>Your data belongs exclusively to you. We never sell or share data with advertisers or third-party data brokers.</p>
       <div class="privacy-callout">
         <p><strong>Self-serve export &amp; deletion:</strong> Export all tasks and settings anytime as JSON or CSV in <strong>Settings</strong>. To permanently erase everything from our servers, open <strong>Personal Cabinet &rarr; Google Account &amp; Sync &rarr; Delete Account &amp; All Cloud Data</strong>. All tasks, routines, reflections, timer records, settings, Telegram pairing state, and user profile rows are deleted immediately from Cloudflare D1.</p>
       </div>

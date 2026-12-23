@@ -4,36 +4,19 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="color-scheme" content="light dark">
-  <meta name="theme-color" content="#4f46e5">
+  <meta name="theme-color" content="#1e5b4c">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <meta name="apple-mobile-web-app-title" content="TaskFlow">
   <title>TaskFlow — Daily Task Manager &amp; Progress Tracker</title>
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="apple-touch-icon" href="icons/icon-192.png">
-  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0%25' stop-color='%234f46e5'/%3E%3Cstop offset='100%25' stop-color='%236366f1'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='32' height='32' rx='8' fill='url(%23g)'/%3E%3Cpath d='M9.5 16.5l4.2 4.2L22.5 11.5' fill='none' stroke='%23ffffff' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
-  <script>
-    (function () {
-      try {
-        var t = localStorage.getItem('taskflow_active_theme');
-        if (t !== 'dark' && t !== 'light') {
-          var raw = localStorage.getItem('taskflow_state_v1');
-          if (raw) {
-            var parsed = JSON.parse(raw);
-            if (parsed && (parsed.theme === 'dark' || parsed.theme === 'light')) {
-              t = parsed.theme;
-            }
-          }
-        }
-        if (t === 'dark' || t === 'light') {
-          document.documentElement.setAttribute('data-theme', t);
-        }
-      } catch (e) {
-        /* ignore storage read issues on early theme init */
-      }
-    })();
-  </script>
-  <script src="https://telegram.org/js/telegram-web-app.js" defer></script>
+  <link rel="icon" type="image/svg+xml" href="icons/icon.svg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap">
+  <script src="js/theme-init.js"></script>
+  <script src="https://telegram.org/js/telegram-web-app.js" async></script>
   <link rel="stylesheet" href="css/tokens.css">
   <link rel="stylesheet" href="css/base.css">
   <link rel="stylesheet" href="css/layout.css">
@@ -49,7 +32,7 @@
         <div class="brand-logo" aria-hidden="true">
           <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
             <rect width="24" height="24" rx="7" fill="currentColor"></rect>
-            <path d="M7.2 12.4L10.4 15.6L16.8 8.8" stroke="#ffffff" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"></path>
+            <path d="M7.2 12.4L10.4 15.6L16.8 8.8" stroke="var(--text-on-accent)" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"></path>
           </svg>
         </div>
         <div>
@@ -115,7 +98,7 @@
     </div>
   </section>
 
-  <div id="app-shell" class="app-shell">
+  <div id="app-shell" class="app-shell" hidden>
     <div id="sidebar-backdrop" class="sidebar-backdrop" hidden></div>
 
     <aside id="app-sidebar" class="sidebar" aria-label="Primary Navigation">
@@ -123,7 +106,7 @@
         <div class="brand-logo" aria-hidden="true">
           <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
             <rect width="24" height="24" rx="7" fill="currentColor"></rect>
-            <path d="M7.2 12.4L10.4 15.6L16.8 8.8" stroke="#ffffff" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"></path>
+            <path d="M7.2 12.4L10.4 15.6L16.8 8.8" stroke="var(--text-on-accent)" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"></path>
           </svg>
         </div>
         <div class="brand-text">
@@ -247,7 +230,7 @@
             <input id="global-search-input" class="header-search-input" type="search" placeholder="Search tasks... (/)" aria-label="Search tasks" autocomplete="off">
           </div>
 
-          <div id="header-timer-widget" class="header-timer-widget" aria-label="Focus Timer"></div>
+          <div id="header-timer-widget" class="header-timer-widget" role="region" aria-label="Focus Timer"></div>
 
           <button id="btn-command-palette" class="btn btn-secondary btn-sm header-cmd-btn" type="button" title="Command Palette (Ctrl/Cmd+K)">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -331,7 +314,7 @@
           <circle cx="11" cy="11" r="8"></circle>
           <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
         </svg>
-        <input id="command-palette-input" class="command-input" type="text" placeholder="Type a command or search tasks..." autocomplete="off" aria-label="Command search">
+        <input id="command-palette-input" class="command-input" type="text" role="combobox" aria-autocomplete="list" aria-controls="command-palette-list" aria-expanded="true" placeholder="Type a command or search tasks..." autocomplete="off" aria-label="Command search">
         <kbd class="kbd">Esc</kbd>
       </div>
       <div id="command-palette-list" class="command-list" role="listbox"></div>
@@ -370,7 +353,7 @@
         <form id="settings-form" class="settings-form">
           <div class="form-group">
             <label class="form-label" for="setting-user-name">Workspace Name</label>
-            <input id="setting-user-name" class="form-input" type="text" maxlength="40" placeholder="Daily Workspace">
+            <input id="setting-user-name" class="form-input" type="text" maxlength="60" placeholder="Daily Workspace">
           </div>
 
           <div class="settings-grid-two">

@@ -3,13 +3,13 @@
 
   var TaskFlow = (global.TaskFlow = global.TaskFlow || {});
 
-  var MOODS = [
-    { value: 1, label: 'Drained', emoji: '😫' },
-    { value: 2, label: 'Low', emoji: '😕' },
-    { value: 3, label: 'Steady', emoji: '🙂' },
-    { value: 4, label: 'Focused', emoji: '⚡' },
-    { value: 5, label: 'Peak', emoji: '🔥' }
-  ];
+    var MOODS = (getUtils() && getUtils().MOOD_META) || [
+      { value: 1, label: 'Drained', emoji: '😫' },
+      { value: 2, label: 'Low', emoji: '😕' },
+      { value: 3, label: 'Steady', emoji: '🙂' },
+      { value: 4, label: 'Focused', emoji: '⚡' },
+      { value: 5, label: 'Peak', emoji: '🔥' }
+    ];
 
   var CATEGORIES = [
     { value: 'work', label: 'Work' },
@@ -180,6 +180,13 @@
       var statusEl = container.querySelector('.checkin-saved-status');
       if (statusEl && reflection.updatedAt) {
         statusEl.textContent = 'Saved';
+      }
+      // Keep the Apply Daily Routines button in sync even when focus is inside check-in
+      var actionsEl = container.querySelector('.checkin-header-actions');
+      if (actionsEl) {
+        actionsEl.innerHTML = pendingRoutines.length > 0
+          ? '<button type="button" class="btn btn-secondary btn-sm" data-action="apply-routines-today">Apply Daily Routines (+' + pendingRoutines.length + ')</button>'
+          : '<span class="checkin-routines-done">Daily routines synced ✓</span>';
       }
       return;
     }
@@ -376,7 +383,7 @@
       : 'Today\'s Tasks Populated ✓';
 
     var existingForm = container.querySelector('#routine-editor-form');
-    if (uiState.formOpen && existingForm && isElementInside(document.activeElement, existingForm)) {
+    if (uiState.formOpen && existingForm) {
       var gridEl = container.querySelector('.routine-grid');
       var popBtn = container.querySelector('[data-action="populate-today"]');
       if (gridEl) {
@@ -560,8 +567,11 @@
           return;
         }
         e.preventDefault();
-        var title = (document.getElementById('routine-title').value || '').trim();
+        var titleInput = document.getElementById('routine-title');
+        var title = titleInput ? (titleInput.value || '').trim() : '';
         if (!title) {
+          notifyToast('Please enter a routine title', { type: 'error' });
+          if (titleInput) titleInput.focus();
           return;
         }
         var subtasksRaw = document.getElementById('routine-subtasks').value || '';
@@ -613,8 +623,17 @@
     bindEvents();
   }
 
+  function resetTransientState() {
+    clearTimeout(uiState.debounceTimer);
+    uiState.debounceTimer = null;
+    uiState.lastCheckinDate = null;
+    uiState.formOpen = false;
+    uiState.editingRoutineId = null;
+  }
+
   TaskFlow.RoutinesUI = {
     init: init,
-    render: render
+    render: render,
+    resetTransientState: resetTransientState
   };
 })(window);

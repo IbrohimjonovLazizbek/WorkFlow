@@ -892,7 +892,7 @@
           rowsHtml += '<span class="heatmap-cell" data-level="0" aria-hidden="true"></span>';
           continue;
         }
-        var minsText = cell.actualMinutes + 'm';
+        var minsText = fmtMins(cell.actualMinutes);
         var tipTitle = cell.date;
         var tipDetail = cell.done + '/' + cell.total + ' tasks (' + cell.completionRate + '%), ' + minsText + ' focus';
         var cellStyle = '';
@@ -1168,12 +1168,13 @@
       }
     });
 
-    global.addEventListener('scroll', hideTooltip, { passive: true });
+    global.addEventListener('scroll', hideTooltip, { passive: true, capture: true });
     global.addEventListener('resize', hideTooltip, { passive: true });
   }
 
   TaskFlow.AnalyticsUI = {
     init: init,
+    hideTooltip: hideTooltip,
     renderTodaySummary: renderTodaySummary,
     renderDashboard: renderDashboard
   };

@@ -23,12 +23,64 @@
     loggedMinutesThisSession: 0
   };
 
+  var TAB_ID = 'tab_' + Math.random().toString(36).slice(2, 10) + '_' + Date.now();
+  var LEADER_STORAGE_KEY = 'taskflow_timer_leader_v1';
+  var DONE_DEDUP_KEY = 'taskflow_timer_done_key_v1';
+  var LEADER_TTL_MS = 12000;
+
   var intervalId = null;
   var runStartedAtMs = 0;
   var accumulatedElapsedMs = 0;
   var lastCloudUpdatedAt = '';
   var listeners = [];
   var audioCtx = null;
+
+  function claimOrVerifyLeadership(forceClaim) {
+    if (!global.localStorage) return true;
+    var now = Date.now();
+    try {
+      var raw = global.localStorage.getItem(LEADER_STORAGE_KEY);
+      if (raw && !forceClaim) {
+        var holder = JSON.parse(raw);
+        if (holder && holder.tabId && holder.tabId !== TAB_ID && (now - Number(holder.ts || 0)) < LEADER_TTL_MS) {
+          return false;
+        }
+      }
+      global.localStorage.setItem(LEADER_STORAGE_KEY, JSON.stringify({ tabId: TAB_ID, ts: now }));
+      return true;
+    } catch (e) {
+      return true;
+    }
+  }
+
+  function releaseLeadership() {
+    if (!global.localStorage) return;
+    try {
+      var raw = global.localStorage.getItem(LEADER_STORAGE_KEY);
+      if (raw) {
+        var holder = JSON.parse(raw);
+        if (holder && holder.tabId === TAB_ID) {
+          global.localStorage.removeItem(LEADER_STORAGE_KEY);
+        }
+      }
+    } catch (e) {
+      /* ignore */
+    }
+  }
+
+  function markDoneKeyOnce(key) {
+    if (!key) return true;
+    if (!global.localStorage) return true;
+    try {
+      if (global.localStorage.getItem(DONE_DEDUP_KEY) === key) {
+        return false;
+      }
+      global.localStorage.setItem(DONE_DEDUP_KEY, key);
+      return true;
+    } catch (e) {
+      return true;
+    }
+  }
 
   function getStore() {
     return TaskFlow.Store || null;
@@ -127,8 +179,26 @@
     global.document.title = clock + ' · ' + suffix + ' — TaskFlow';
   }
 
-  function flushMinutesToTask() {
+  function recomputeCurrentElapsedSeconds() {
+    if (!timerState.running || runStartedAtMs <= 0) {
+      return timerState.elapsedSeconds;
+    }
+    var totalMs = accumulatedElapsedMs + Math.max(0, Date.now() - runStartedAtMs);
+    var totalSeconds = Math.max(0, Math.floor(totalMs / 1000));
+    if (timerState.mode !== 'stopwatch') {
+      totalSeconds = Math.min(timerState.durationSeconds, totalSeconds);
+    }
+    timerState.elapsedSeconds = totalSeconds;
+    if (timerState.mode !== 'stopwatch') {
+      timerState.remainingSeconds = Math.max(0, timerState.durationSeconds - totalSeconds);
+    }
+    return totalSeconds;
+  }
+
+  function flushMinutesToTask(options) {
     if (timerState.mode === 'break') return;
+    var forceEvenIfNotLeader = Boolean(options && options.force);
+    if (!forceEvenIfNotLeader && !claimOrVerifyLeadership(false)) return;
     var totalWholeMins = Math.floor(timerState.elapsedSeconds / 60);
     var delta = totalWholeMins - timerState.loggedMinutesThisSession;
     if (delta <= 0) return;
@@ -249,12 +319,21 @@
       var nowMs = Date.now();
       var totalElapsed = elapsedBefore + Math.max(0, Math.floor((nowMs - startedAtMs) / 1000));
       if (mode !== 'stopwatch' && totalElapsed >= durationSeconds) {
+        var sessionKey = mode + ':' + startedAtMs + ':' + durationSeconds + ':' + elapsedBefore;
         accumulatedElapsedMs = durationSeconds * 1000;
         runStartedAtMs = 0;
         timerState.running = false;
         timerState.status = 'completed';
         timerState.elapsedSeconds = durationSeconds;
         timerState.remainingSeconds = 0;
+        timerState.loggedMinutesThisSession = Math.floor(elapsedBefore / 60);
+        // Recover unlogged minutes once and clear stale 'running' state in D1
+        if (markDoneKeyOnce(sessionKey)) {
+          flushMinutesToTask({ force: true });
+          syncTimerToStore();
+        } else {
+          timerState.loggedMinutesThisSession = Math.floor(durationSeconds / 60);
+        }
       } else {
         accumulatedElapsedMs = elapsedBefore * 1000;
         runStartedAtMs = startedAtMs;
@@ -262,6 +341,7 @@
         timerState.status = 'running';
         timerState.elapsedSeconds = mode === 'stopwatch' ? totalElapsed : Math.min(durationSeconds, totalElapsed);
         timerState.remainingSeconds = mode === 'stopwatch' ? 0 : Math.max(0, durationSeconds - totalElapsed);
+        timerState.loggedMinutesThisSession = Math.floor(timerState.elapsedSeconds / 60);
         intervalId = global.setInterval(syncTick, 250);
       }
     } else if (status === 'paused') {
@@ -271,6 +351,7 @@
       timerState.status = 'paused';
       timerState.elapsedSeconds = mode === 'stopwatch' ? elapsedBefore : Math.min(durationSeconds, elapsedBefore);
       timerState.remainingSeconds = mode === 'stopwatch' ? 0 : Math.max(0, durationSeconds - timerState.elapsedSeconds);
+      timerState.loggedMinutesThisSession = Math.floor(timerState.elapsedSeconds / 60);
     } else if (status === 'completed') {
       accumulatedElapsedMs = durationSeconds * 1000;
       runStartedAtMs = 0;
@@ -278,6 +359,7 @@
       timerState.status = 'completed';
       timerState.elapsedSeconds = durationSeconds;
       timerState.remainingSeconds = 0;
+      timerState.loggedMinutesThisSession = Math.floor(timerState.elapsedSeconds / 60);
     } else {
       accumulatedElapsedMs = 0;
       runStartedAtMs = 0;
@@ -285,9 +367,9 @@
       timerState.status = 'idle';
       timerState.elapsedSeconds = 0;
       timerState.remainingSeconds = durationSeconds;
+      timerState.loggedMinutesThisSession = 0;
     }
 
-    timerState.loggedMinutesThisSession = Math.floor(timerState.elapsedSeconds / 60);
     if (updatedAt) lastCloudUpdatedAt = updatedAt;
     notify('sync');
     return true;
@@ -303,7 +385,7 @@
   function syncTick() {
     if (!timerState.running) return;
     var nowMs = Date.now();
-    var totalMs = accumulatedElapsedMs + (nowMs - runStartedAtMs);
+    var totalMs = accumulatedElapsedMs + Math.max(0, nowMs - runStartedAtMs);
     var totalSeconds = Math.max(0, Math.floor(totalMs / 1000));
 
     if (timerState.mode === 'stopwatch') {
@@ -322,15 +404,21 @@
     if (cappedSeconds !== timerState.elapsedSeconds || nextRemaining !== timerState.remainingSeconds) {
       timerState.elapsedSeconds = cappedSeconds;
       timerState.remainingSeconds = nextRemaining;
-      flushMinutesToTask();
+      var isLeader = claimOrVerifyLeadership(false);
+      if (isLeader) {
+        flushMinutesToTask();
+      }
 
       if (nextRemaining === 0) {
+        var sessionKey = timerState.mode + ':' + runStartedAtMs + ':' + timerState.durationSeconds + ':' + Math.floor(accumulatedElapsedMs / 1000);
         clearTicker();
         timerState.running = false;
         timerState.status = 'completed';
         accumulatedElapsedMs = timerState.durationSeconds * 1000;
         runStartedAtMs = 0;
-        syncTimerToStore();
+        if (isLeader && markDoneKeyOnce(sessionKey)) {
+          syncTimerToStore();
+        }
         playChime('complete');
         notify('complete');
         return;
@@ -343,7 +431,9 @@
   function attachTask(taskId) {
     var nextId = taskId || null;
     if (nextId === timerState.attachedTaskId) return;
-    flushMinutesToTask();
+    claimOrVerifyLeadership(true);
+    recomputeCurrentElapsedSeconds();
+    flushMinutesToTask({ force: true });
     timerState.attachedTaskId = nextId;
     timerState.loggedMinutesThisSession = Math.floor(timerState.elapsedSeconds / 60);
     syncTimerToStore();
@@ -352,6 +442,7 @@
 
   function start() {
     if (timerState.running) return;
+    claimOrVerifyLeadership(true);
 
     if (timerState.status === 'completed') {
       accumulatedElapsedMs = 0;
@@ -370,8 +461,9 @@
     notify('start');
   }
 
-  function pause() {
+  function pauseInternal(shouldSync) {
     if (!timerState.running) return;
+    claimOrVerifyLeadership(true);
     accumulatedElapsedMs += Math.max(0, Date.now() - runStartedAtMs);
     var totalSeconds = Math.floor(accumulatedElapsedMs / 1000);
     if (timerState.mode !== 'stopwatch') {
@@ -379,21 +471,32 @@
       timerState.remainingSeconds = Math.max(0, timerState.durationSeconds - totalSeconds);
     }
     timerState.elapsedSeconds = totalSeconds;
-    flushMinutesToTask();
+    flushMinutesToTask({ force: true });
     clearTicker();
     runStartedAtMs = 0;
     timerState.running = false;
     timerState.status = 'paused';
-    syncTimerToStore();
-    notify('pause');
+    if (shouldSync) {
+      syncTimerToStore();
+      notify('pause');
+    }
+  }
+
+  function pause() {
+    pauseInternal(true);
   }
 
   function reset() {
+    claimOrVerifyLeadership(true);
     if (timerState.running) {
       accumulatedElapsedMs += Math.max(0, Date.now() - runStartedAtMs);
-      timerState.elapsedSeconds = Math.floor(accumulatedElapsedMs / 1000);
+      var totalSeconds = Math.floor(accumulatedElapsedMs / 1000);
+      if (timerState.mode !== 'stopwatch') {
+        totalSeconds = Math.min(timerState.durationSeconds, totalSeconds);
+      }
+      timerState.elapsedSeconds = totalSeconds;
     }
-    flushMinutesToTask();
+    flushMinutesToTask({ force: true });
     clearTicker();
     accumulatedElapsedMs = 0;
     runStartedAtMs = 0;
@@ -408,10 +511,11 @@
 
   function setMode(mode) {
     if (!MODES[mode]) return;
+    claimOrVerifyLeadership(true);
     if (timerState.running) {
-      pause();
+      pauseInternal(false);
     } else {
-      flushMinutesToTask();
+      flushMinutesToTask({ force: true });
     }
     clearTicker();
     accumulatedElapsedMs = 0;
@@ -468,20 +572,24 @@
       var exists = storeState.tasks.some(function (t) { return t.id === timerState.attachedTaskId; });
       if (!exists) {
         timerState.attachedTaskId = null;
+        syncTimerToStore();
         notify('detach');
       }
     });
   }
 
-  // Flush any completed focus minutes cleanly when backgrounding or closing tab
+  // Recompute elapsed time before flushing when backgrounding or closing tab
   if (global.addEventListener) {
     global.addEventListener('pagehide', function () {
+      recomputeCurrentElapsedSeconds();
       flushMinutesToTask();
+      releaseLeadership();
     });
   }
   if (global.document && global.document.addEventListener) {
     global.document.addEventListener('visibilitychange', function () {
       if (global.document.visibilityState === 'hidden') {
+        recomputeCurrentElapsedSeconds();
         flushMinutesToTask();
       }
     });

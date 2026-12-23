@@ -452,7 +452,7 @@ test('Export JSON/CSV and strict Import JSON validation', () => {
 
   const exportedJson = Store.exportJSON();
   const csv = Store.exportCSV();
-  assert.match(csv, /^id,date,title,status,/);
+  assert.match(csv, /^\uFEFFid,date,title,status,/);
   assert.match(csv, /completionComment/);
   assert.match(csv, /"Quote ""test"", comma & newline"/);
   assert.match(csv, /"Line 1\nLine 2"/);
@@ -708,4 +708,217 @@ test('Timer Cross-Device Sync & deleteAccount clear cloud timer and storage clea
   assert.equal(storage.getItem('taskflow_cloud_cache_v1_usr_timer_1'), null);
   assert.equal(storage.getItem('taskflow_outbox_v1_usr_timer_1'), null);
   assert.equal(requests.some((r) => r.url === '/api/account' && r.method === 'DELETE'), true);
+});
+
+test('CSV formula neutralization, reflection mood normalization & clearLocalCloudCache', () => {
+  const { TaskFlow, storage } = loadTaskFlowRuntime({ files: ['js/state.js'] });
+  const { Store, Utils } = TaskFlow;
+  Store.clearSampleData();
+
+  assert.equal(Utils.sanitizeCsvCell('=SUM(A1)'), "'=SUM(A1)");
+  assert.equal(Utils.sanitizeCsvCell('+cmd|calc'), "'+cmd|calc");
+  assert.equal(Utils.sanitizeCsvCell('-1+2'), "'-1+2");
+  assert.equal(Utils.sanitizeCsvCell('@evil'), "'@evil");
+  assert.equal(Utils.sanitizeCsvCell('Safe text'), 'Safe text');
+
+  const today = Utils.todayKey();
+  Store.addTask({ title: '=HYPERLINK("http://x")', date: today, notes: '+notes' });
+  const csv = Store.exportCSV();
+  assert.equal(csv.startsWith('\uFEFF'), true);
+  assert.equal(csv.includes("'=HYPERLINK"), true);
+  assert.equal(csv.includes("'+notes"), true);
+
+  // mood: "" normalizes to null (not 1 or NaN)
+  const saved = Store.saveReflection(today, { mood: '', intention: 'Calm day', reflection: '' });
+  assert.equal(saved.mood, null);
+
+  // clearLocalCloudCache wipes both cache and outbox keys
+  storage.setItem('taskflow_cloud_cache_v1_u99', '{}');
+  storage.setItem('taskflow_outbox_v1_u99', '[]');
+  Store.clearLocalCloudCache('u99');
+  assert.equal(storage.getItem('taskflow_cloud_cache_v1_u99'), null);
+  assert.equal(storage.getItem('taskflow_outbox_v1_u99'), null);
+});
+
+test('Outbox recovery: drops poison 4xx, recovers routine 404, fires authExpired on 401 & preserves coalescing barrier', async () => {
+  const storage = createStorageMock();
+  const requests = [];
+  let failRoutinePatch404 = true;
+  let trigger401 = false;
+
+  const mockFetch = async (url, opts = {}) => {
+    const u = String(url);
+    const m = opts.method || 'GET';
+    const body = opts.body ? JSON.parse(opts.body) : null;
+    requests.push({ url: u, method: m, body });
+
+    if (trigger401) {
+      return { ok: false, status: 401, headers: { get: () => 'application/json' }, text: async () => JSON.stringify({ error: 'Expired' }) };
+    }
+    if (u === '/api/tasks' && m === 'POST' && body && body.title === 'Poison') {
+      return { ok: false, status: 400, headers: { get: () => 'application/json' }, text: async () => JSON.stringify({ error: 'Bad' }) };
+    }
+    if (u === '/api/routines/r_missing' && m === 'PATCH' && failRoutinePatch404) {
+      failRoutinePatch404 = false;
+      return { ok: false, status: 404, headers: { get: () => 'application/json' }, text: async () => JSON.stringify({ error: 'Not found' }) };
+    }
+    return { ok: true, status: 200, headers: { get: () => 'application/json' }, json: async () => ({ ok: true }) };
+  };
+
+  const rt = loadTaskFlowRuntime({ files: ['js/state.js'], storage, fetch: mockFetch });
+  const { Store } = rt.TaskFlow;
+  const userObj = { id: 'usr_ob', email: 'ob@example.com', name: 'OB', timezone: 'Asia/Tashkent' };
+  const events = [];
+  Store.subscribe((_s, meta) => events.push(meta.reason));
+
+  Store.setCloudWorkspace(userObj, {
+    user: userObj,
+    settings: { dailyGoalTasks: 5, dailyGoalMinutes: 120, soundEnabled: true, userName: 'OB', showCompleted: true, theme: 'light' },
+    tasks: [],
+    routines: [{ id: 'r_missing', title: 'Walk', schedule: 'daily', active: true, category: 'health', priority: 'medium', timeBlock: 'morning', estimatedMinutes: 15, subtasks: [] }],
+    reflections: {}
+  });
+
+  // 1. Deterministic 400 poison op is dropped so subsequent valid op still flushes
+  Store.addTask({ title: 'Poison' });
+  const goodTask = Store.addTask({ title: 'Valid after poison' });
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(Store.getPendingOutboxCount(), 0);
+  assert.equal(requests.some((r) => r.body && r.body.id === goodTask.id), true);
+
+  // 2. Routine 404 on PATCH recovers by re-POSTing routine to /api/routines
+  Store.updateRoutine('r_missing', { title: 'Walk Updated' });
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(requests.some((r) => r.url === '/api/routines' && r.method === 'POST' && r.body.id === 'r_missing'), true);
+
+  // 3. DELETE + PUT /api/timer order preserved across coalescing barrier
+  requests.length = 0;
+  Store.deleteTask(goodTask.id);
+  Store.syncActiveTimer({ mode: 'pomodoro', status: 'idle', durationSeconds: 1500, startedAtMs: 0, elapsedBeforePauseSeconds: 0, attachedTaskId: null, updatedAt: new Date().toISOString() });
+  await new Promise((r) => setTimeout(r, 40));
+  const delIdx = requests.findIndex((r) => r.method === 'DELETE' && r.url.includes(goodTask.id));
+  const timerIdx = requests.findIndex((r) => r.method === 'PUT' && r.url === '/api/timer');
+  assert.ok(delIdx !== -1 && timerIdx !== -1 && delIdx < timerIdx);
+
+  // 4. 401 fires authExpired event
+  trigger401 = true;
+  Store.addTask({ title: 'Triggers 401' });
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(events.includes('authExpired'), true);
+});
+
+test('Cloud diff-based undo survives workspaceSync and deleteAccount preserves outbox on failure', async () => {
+  const storage = createStorageMock();
+  const requests = [];
+  let failDelete = true;
+
+  const mockFetch = async (url, opts = {}) => {
+    const u = String(url);
+    const m = opts.method || 'GET';
+    const body = opts.body ? JSON.parse(opts.body) : null;
+    requests.push({ url: u, method: m, body });
+    if (u === '/api/account' && m === 'DELETE' && failDelete) {
+      return { ok: false, status: 500, headers: { get: () => 'application/json' }, text: async () => JSON.stringify({ error: 'Boom' }) };
+    }
+    return { ok: true, status: 200, headers: { get: () => 'application/json' }, json: async () => ({ ok: true }) };
+  };
+
+  const rt = loadTaskFlowRuntime({ files: ['js/state.js'], storage, fetch: mockFetch });
+  const { Store } = rt.TaskFlow;
+  const userObj = { id: 'usr_undo', email: 'undo@example.com', name: 'Undo', timezone: 'Asia/Tashkent' };
+  Store.setCloudWorkspace(userObj, {
+    user: userObj,
+    settings: { dailyGoalTasks: 5, dailyGoalMinutes: 120, soundEnabled: true, userName: 'Undo', showCompleted: true, theme: 'light' },
+    tasks: [{ id: 't_keep', title: 'Keep me', date: rt.TaskFlow.Utils.todayKey(), status: 'todo', priority: 'medium', category: 'work', timeBlock: 'morning', estimatedMinutes: 20, actualMinutes: 0, subtasks: [], order: 0 }],
+    routines: [],
+    reflections: {}
+  });
+
+  // Delete task (pushes undo snapshot) -> simulate background workspaceSync -> undo still available!
+  Store.deleteTask('t_keep');
+  Store.setCloudWorkspace(userObj, {
+    user: userObj,
+    settings: { dailyGoalTasks: 5, dailyGoalMinutes: 120, soundEnabled: true, userName: 'Undo', showCompleted: true, theme: 'light' },
+    tasks: [],
+    routines: [],
+    reflections: {}
+  }, { preserveUi: true, reason: 'workspaceSync' });
+  assert.equal(Store.canUndo(), true);
+
+  requests.length = 0;
+  assert.equal(Store.undo(), true);
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(Store.getState().tasks.some((t) => t.id === 't_keep'), true);
+  assert.equal(requests.some((r) => r.url === '/api/tasks/batch' && r.method === 'POST'), true);
+
+  // Failed DELETE /api/account must preserve outbox and auth state
+  storage.setItem('taskflow_outbox_v1_usr_undo', JSON.stringify([{ key: 'k1', url: '/api/tasks', method: 'POST', body: {} }]));
+  const delFail = await Store.deleteAccount();
+  assert.equal(delFail.ok, false);
+  assert.equal(Store.getAuthState().authenticated, true);
+  assert.ok(storage.getItem('taskflow_outbox_v1_usr_undo'));
+});
+
+test('Timer: real minute logging, multi-tab leader guard, background completion dedup & countdown reset cap', () => {
+  let fakeNow = Date.parse('2026-11-25T10:00:00.000Z');
+  const origNow = Date.now;
+  Date.now = () => fakeNow;
+
+  try {
+    const storage = createStorageMock();
+    const { TaskFlow } = loadTaskFlowRuntime({ files: ['js/state.js', 'js/timer.js'], storage });
+    const { Store, Timer } = TaskFlow;
+    Store.clearSampleData();
+
+    const task = Store.addTask({ title: 'Deep work', estimatedMinutes: 25, actualMinutes: 0 });
+    Timer.attachTask(task.id);
+    Timer.setMode('pomodoro'); // 1500s
+    Timer.start();
+
+    // Advance 125 seconds (2 full minutes) and pause -> logs +2 minutes
+    fakeNow += 125 * 1000;
+    Timer.pause();
+    const afterPause = Store.getState().tasks.find((t) => t.id === task.id);
+    assert.equal(afterPause.actualMinutes, 2);
+
+    // Another tab holds leadership -> completion logging guarded
+    storage.setItem('taskflow_timer_leader_v1', JSON.stringify({ tabId: 'other_tab_leader', ts: fakeNow }));
+    Timer.start();
+    fakeNow += 1600 * 1000; // exceed remaining 1375s
+    Timer.reset();
+    // reset caps elapsedSeconds <= durationSeconds (1500s -> max 25m total, not 28m!)
+    const afterReset = Store.getState().tasks.find((t) => t.id === task.id);
+    assert.ok(afterReset.actualMinutes <= 25, `Expected <= 25m, got ${afterReset.actualMinutes}`);
+
+    // Background completion recovery deduped via taskflow_timer_done_key_v1
+    const runStart = fakeNow - 2000 * 1000;
+    const completedBefore = Store.getState().tasks.find((t) => t.id === task.id).actualMinutes;
+    storage.removeItem('taskflow_timer_leader_v1');
+    const doneKey = `pomodoro:${runStart}`;
+    storage.setItem('taskflow_timer_done_key_v1', doneKey);
+    Store.setCloudWorkspace(
+      { id: 'u_bg', email: 'bg@x.com', name: 'BG', timezone: 'Asia/Tashkent' },
+      {
+        user: { id: 'u_bg', email: 'bg@x.com', name: 'BG', timezone: 'Asia/Tashkent' },
+        settings: { dailyGoalTasks: 5, dailyGoalMinutes: 120, soundEnabled: false, userName: 'BG', showCompleted: true, theme: 'light' },
+        activeTimer: {
+          mode: 'pomodoro',
+          status: 'running',
+          durationSeconds: 1500,
+          startedAtMs: runStart,
+          elapsedBeforePauseSeconds: 0,
+          attachedTaskId: task.id,
+          updatedAt: new Date(runStart).toISOString()
+        },
+        tasks: [Store.getState().tasks.find((t) => t.id === task.id)],
+        routines: [],
+        reflections: {}
+      },
+      { preserveUi: true, reason: 'workspaceSync' }
+    );
+    const afterDedup = Store.getState().tasks.find((t) => t.id === task.id);
+    assert.equal(afterDedup.actualMinutes, completedBefore);
+  } finally {
+    Date.now = origNow;
+  }
 });

@@ -7,6 +7,8 @@
 
   var AUTH_ERROR_MESSAGES = {
     google_not_configured: 'Google OAuth is not configured on this server yet. Add GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, and SESSION_SECRET in Cloudflare Pages settings (or continue in Local Guest Mode).',
+    database_not_configured: 'Cloudflare D1 database binding (DB) is not configured on this server yet.',
+    email_not_verified: 'Your Google account email must be verified before signing in to TaskFlow.',
     oauth_state_mismatch: 'Your Google sign-in session expired or did not match. Please try signing in again.',
     oauth_expired: 'Your Google sign-in attempt timed out. Please try again.',
     oauth_exchange_failed: 'Could not complete Google token verification. Check your redirect URI and OAuth credentials.',
@@ -64,12 +66,18 @@
   }
 
   function isAdminAccount(auth) {
+    var store = getStore();
+    if (!auth && store && typeof store.isAdmin === 'function') {
+      return store.isAdmin();
+    }
+    var utils = getUtils();
+    var ownerEmail = (utils && utils.OWNER_ADMIN_EMAIL) || 'ibrohimjonovlazizxon@gmail.com';
     return Boolean(
       auth &&
       auth.authenticated &&
       auth.user &&
       auth.user.isAdmin === true &&
-      String(auth.user.email || '').trim().toLowerCase() === 'ibrohimjonovlazizxon@gmail.com'
+      String(auth.user.email || '').trim().toLowerCase() === ownerEmail
     );
   }
 
@@ -87,14 +95,6 @@
     }
     if (!isAdmin && uiState.activeTab === 'admin') {
       uiState.activeTab = 'account';
-    }
-    if (!syncingAdminRender && TaskFlow.AdminUI && typeof TaskFlow.AdminUI.render === 'function') {
-      syncingAdminRender = true;
-      try {
-        TaskFlow.AdminUI.render();
-      } finally {
-        syncingAdminRender = false;
-      }
     }
   }
 
@@ -483,7 +483,7 @@
           '</div>' +
           (isFile
             ? '<p style="font-size:var(--text-xs);color:var(--text-secondary);">Open TaskFlow from your Cloudflare URL (e.g. <strong>https://workflow.myclass.uz</strong>) to sign in with Google and sync across devices.</p>'
-            : '<a class="btn-google" href="/api/auth/google">' +
+            : '<a class="btn-google" data-cabinet-google-link="1" href="/api/auth/google">' +
                 '<svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true">' +
                   '<path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"></path>' +
                   '<path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"></path>' +
@@ -511,7 +511,7 @@
               '<span class="sync-badge has-dot" data-sync="local"><span class="sync-dot" aria-hidden="true"></span><span>Sign in required</span></span>' +
             '</div>' +
             '<p style="font-size:var(--text-xs);color:var(--text-secondary);">Sign in with your Google account first to get a private pairing code and receive morning agendas, evening reflections, and quick task capture via Telegram.</p>' +
-            (!isFile ? '<a class="btn-google" href="/api/auth/google"><span>Sign in with Google to Pair Telegram</span></a>' : '') +
+            (!isFile ? '<a class="btn-google" data-cabinet-google-link="1" href="/api/auth/google"><span>Sign in with Google to Pair Telegram</span></a>' : '') +
             (!status.telegramConfigured && !isFile ? renderSetupChecklist('telegram', origin) : '') +
           '</div>';
       } else {
@@ -612,12 +612,16 @@
     }
   }
 
-  function render() {
+  function render(options) {
     syncAdminShell();
     renderAuthGate();
     renderSidebarCabinet();
     renderHeaderAccountPill();
-    renderCabinetModal();
+    var skipModal = Boolean(options && options.skipModalIfEditing && isEditingActiveInput() && uiState.modalOpen);
+    var keepAdminTab = Boolean(options && options.reason === 'sync' && uiState.modalOpen && uiState.activeTab === 'admin');
+    if (!skipModal && !keepAdminTab) {
+      renderCabinetModal();
+    }
   }
 
   function openCabinetModal(tab) {
@@ -674,8 +678,10 @@
     if (!force && now - lastRefreshAtMs < 3500) return Promise.resolve();
     lastRefreshAtMs = now;
     deferredRefresh = false;
-    return store.refreshWorkspaceFromCloud({ silent: true }).then(function () {
-      if (uiState.modalOpen) renderCabinetModal();
+    return store.refreshWorkspaceFromCloud({ silent: true }).then(function (res) {
+      if (uiState.modalOpen && res && res.changed && !isEditingActiveInput() && uiState.activeTab !== 'admin') {
+        renderCabinetModal();
+      }
     });
   }
 
@@ -709,15 +715,21 @@
       ? store.flushCloudOutboxForUser(auth.user)
       : Promise.resolve();
 
-    return flushPromise.then(function () {
-      return fetchJson('/api/workspace');
-    }).then(function (ws) {
-      uiState.busyAction = null;
-      if (ws && ws.user) {
-        store.setCloudWorkspace(ws.user, ws, { preserveUi: true });
-        toast('Synced latest workspace from cloud', { type: 'success' });
+    return flushPromise.then(function (flushRes) {
+      if (flushRes && flushRes.ok === false && flushRes.remaining > 0) {
+        uiState.busyAction = null;
+        toast(flushRes.error || ('Could not push ' + flushRes.remaining + ' pending change(s) — local edits preserved'), { type: 'error' });
+        renderCabinetModal();
+        return null;
       }
-      render();
+      return fetchJson('/api/workspace').then(function (ws) {
+        uiState.busyAction = null;
+        if (ws && ws.user) {
+          store.setCloudWorkspace(ws.user, ws, { preserveUi: true });
+          toast('Synced latest workspace from cloud', { type: 'success' });
+        }
+        render();
+      });
     }).catch(function (err) {
       uiState.busyAction = null;
       toast(err.message || 'Cloud sync failed', { type: 'error' });
@@ -730,8 +742,14 @@
     stopLiveSync();
     var store = getStore();
     var auth = store.getAuthState();
+    var prevUserId = auth && auth.user ? auth.user.id : null;
     uiState.busyAction = 'logout';
     renderCabinetModal();
+
+    // Flush and close drawer BEFORE clearing session cookie so no edit queues a 401 PATCH
+    if (TaskFlow.TasksUI && typeof TaskFlow.TasksUI.closeDrawer === 'function') {
+      TaskFlow.TasksUI.closeDrawer();
+    }
 
     var flushPromise = auth && auth.authenticated && auth.user && typeof store.flushCloudOutboxForUser === 'function'
       ? store.flushCloudOutboxForUser(auth.user).catch(function () { return null; })
@@ -746,8 +764,9 @@
       uiState.pairingData = null;
       writeGuestFlag(false);
       closeCabinetModal();
-      if (TaskFlow.TasksUI && typeof TaskFlow.TasksUI.closeDrawer === 'function') {
-        TaskFlow.TasksUI.closeDrawer();
+      // Remove cached private tasks, notes & reflections from shared devices on explicit logout
+      if (prevUserId && typeof store.clearLocalCloudCache === 'function') {
+        store.clearLocalCloudCache(prevUserId);
       }
       store.setGuestMode();
       showAuthGate();
@@ -796,19 +815,25 @@
     } else if (action === 'sign-out') {
       signOut();
     } else if (action === 'import-guest-merge' || action === 'import-guest-replace') {
+      if (uiState.busyAction) return;
       var mode = action === 'import-guest-replace' ? 'replace' : 'merge';
       uiState.busyAction = action;
       renderCabinetModal();
       store.importLocalGuestToCloud(mode).then(function (res) {
         uiState.busyAction = null;
-        if (res.ok) {
+        if (res && res.ok) {
           toast('Imported ' + res.tasksCount + ' tasks & ' + res.routinesCount + ' routines to cloud', { type: 'success' });
         } else {
-          toast(res.error || 'Import failed', { type: 'error' });
+          toast((res && res.error) || 'Import failed', { type: 'error' });
         }
+        render();
+      }).catch(function (err) {
+        uiState.busyAction = null;
+        toast((err && err.message) || 'Import failed', { type: 'error' });
         render();
       });
     } else if (action === 'tg-generate-code') {
+      if (uiState.busyAction) return;
       uiState.busyAction = action;
       renderCabinetModal();
       fetchJson('/api/telegram/link-code', { method: 'POST' }).then(function (res) {
@@ -832,6 +857,7 @@
         toast('Command: ' + cmd);
       }
     } else if (action === 'tg-unlink') {
+      if (uiState.busyAction) return;
       uiState.busyAction = action;
       renderCabinetModal();
       fetchJson('/api/telegram/unlink', { method: 'POST' }).then(function () {
@@ -957,6 +983,15 @@
     var modal = $('cabinet-modal');
     if (modal) {
       modal.addEventListener('click', function (e) {
+        var googleLink = e.target.closest('[data-cabinet-google-link]');
+        if (googleLink) {
+          var authCheck = getStore().getAuthState();
+          if (authCheck.authStatus && authCheck.authStatus.googleConfigured === false) {
+            e.preventDefault();
+            toast(AUTH_ERROR_MESSAGES.google_not_configured, { type: 'error' });
+            return;
+          }
+        }
         var tabBtn = e.target.closest('[data-cabinet-tab]');
         if (tabBtn) {
           var nextTab = tabBtn.getAttribute('data-cabinet-tab');
@@ -982,6 +1017,7 @@
         var form = e.target;
         if (!form || form.id !== 'telegram-prefs-form') return;
         e.preventDefault();
+        if (uiState.busyAction) return;
         var tzEl = $('tg-timezone');
         var mEl = $('tg-morning-hour');
         var eEl = $('tg-evening-hour');
@@ -1002,20 +1038,26 @@
           telegramNotificationsEnabled: nEl ? Boolean(nEl.checked) : true
         };
 
+        // Update profile first & flush through outbox so concurrent settings PUT never overwrites preferences
         uiState.busyAction = 'save-tg-prefs';
         renderCabinetModal();
-        fetchJson('/api/settings', {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload)
+        store.updateUserProfile({
+          timezone: payload.timezone,
+          morningReminderHour: payload.morningReminderHour,
+          eveningReminderHour: payload.eveningReminderHour,
+          telegramNotificationsEnabled: payload.telegramNotificationsEnabled
+        });
+        var preFlush = typeof store.flushCloudOutboxForUser === 'function'
+          ? store.flushCloudOutboxForUser(store.getAuthState().user).catch(function () { return null; })
+          : Promise.resolve();
+        preFlush.then(function () {
+          return fetchJson('/api/settings', {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+          });
         }).then(function () {
           uiState.busyAction = null;
-          store.updateUserProfile({
-            timezone: payload.timezone,
-            morningReminderHour: payload.morningReminderHour,
-            eveningReminderHour: payload.eveningReminderHour,
-            telegramNotificationsEnabled: payload.telegramNotificationsEnabled
-          });
           toast('Telegram reminder preferences saved', { type: 'success' });
           renderCabinetModal();
         }).catch(function (err) {
@@ -1134,7 +1176,10 @@
                 TaskFlow.AdminUI.ensureLoaded();
               }
             }).catch(function () {
-              store.setCloudWorkspace(resolvedMe.user, {});
+              store.setCloudWorkspace(resolvedMe.user, {}, {
+                fallbackOffline: true,
+                fallbackError: 'Offline — showing cached workspace'
+              });
               startLiveSync();
               showAppShell();
               render();
@@ -1159,17 +1204,34 @@
     });
   }
 
+  function handleAuthExpired() {
+    stopLiveSync();
+    toast('Your session expired — please sign in again to sync', { type: 'error', duration: 6000 });
+    showAuthGate();
+    render();
+  }
+
   function init() {
     if (uiState.initialized) return;
     uiState.initialized = true;
     bindEvents();
     render();
     bootstrapSession();
+    // Handle async telegram-web-app.js script arriving after initial boot
+    if (global.addEventListener && (!global.Telegram || !global.Telegram.WebApp)) {
+      global.addEventListener('load', function () {
+        var auth = getStore().getAuthState();
+        if (!auth.authenticated && global.Telegram && global.Telegram.WebApp && global.Telegram.WebApp.initData) {
+          bootstrapSession();
+        }
+      }, { once: true });
+    }
   }
 
   TaskFlow.AuthUI = {
     init: init,
     render: render,
+    handleAuthExpired: handleAuthExpired,
     isAdminAccount: isAdminAccount,
     openCabinetModal: openCabinetModal,
     openAdminTab: openAdminTab,

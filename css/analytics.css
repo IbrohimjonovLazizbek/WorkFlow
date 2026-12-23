@@ -208,14 +208,15 @@
   stroke-linejoin: round;
 }
 
-.svg-chart rect[data-chart-date] {
-  transition: fill-opacity var(--duration-fast) ease;
+.svg-chart .chart-day-col:hover .chart-bar-done,
+.svg-chart .chart-day-col:focus-visible .chart-bar-done {
+  fill: var(--accent-hover);
 }
 
-.svg-chart rect[data-chart-date]:hover,
-.svg-chart rect[data-chart-date]:focus-visible {
+.svg-chart .chart-day-col:hover > rect[fill="transparent"],
+.svg-chart .chart-day-col:focus-visible > rect[fill="transparent"] {
   fill: var(--accent);
-  fill-opacity: 0.08;
+  fill-opacity: 0.06;
 }
 
 .svg-chart circle[data-tooltip] {

@@ -1,4 +1,10 @@
--- TaskFlow multi-user Cloudflare D1 schema (SQLite)
+-- TaskFlow multi-user Cloudflare D1 schema — v1 baseline (SQLite)
+-- Sequential migrations:
+--   0001_init.sql                   -> core v1 tables
+--   0002_user_preferences.sql       -> user_settings.theme
+--   0003_telegram_chat_states.sql   -> telegram_chat_states
+--   0004_v2_upgrades.sql            -> timer sync, completion comments, alerts, weekly scorecard
+--   0005_security_perf_hardening.sql -> session_version, last_active_at, performance indexes
 
 CREATE TABLE IF NOT EXISTS users (
   id TEXT PRIMARY KEY,
@@ -14,9 +20,6 @@ CREATE TABLE IF NOT EXISTS users (
   evening_reminder_hour INTEGER DEFAULT 21,
   last_morning_sent_date TEXT,
   last_evening_sent_date TEXT,
-  last_weekly_sent_date TEXT,
-  active_timer_json TEXT,
-  timer_notified_for TEXT,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
@@ -28,7 +31,6 @@ CREATE TABLE IF NOT EXISTS user_settings (
   sound_enabled INTEGER DEFAULT 1,
   user_name TEXT DEFAULT 'Daily Workspace',
   show_completed INTEGER DEFAULT 1,
-  theme TEXT DEFAULT 'light',
   updated_at TEXT NOT NULL
 );
 
@@ -47,8 +49,6 @@ CREATE TABLE IF NOT EXISTS tasks (
   status TEXT DEFAULT 'todo',
   subtasks_json TEXT DEFAULT '[]',
   routine_id TEXT,
-  completion_comment TEXT DEFAULT '',
-  alert_sent_for TEXT,
   sort_order INTEGER DEFAULT 0,
   created_at TEXT NOT NULL,
   completed_at TEXT
@@ -89,10 +89,3 @@ CREATE TABLE IF NOT EXISTS telegram_link_codes (
 );
 
 CREATE INDEX IF NOT EXISTS idx_telegram_link_codes_user ON telegram_link_codes(user_id);
-
-CREATE TABLE IF NOT EXISTS telegram_chat_states (
-  chat_id TEXT PRIMARY KEY,
-  action TEXT,
-  draft_text TEXT,
-  updated_at TEXT NOT NULL
-);

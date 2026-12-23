@@ -28,12 +28,16 @@
 .nav-item-admin.active {
   background-color: var(--cat-admin-soft);
   color: var(--cat-admin-text);
-  border-color: rgba(139, 92, 246, 0.32);
+  border-color: transparent;
+}
+
+.nav-item-admin.active::before {
+  background-color: var(--cat-admin);
 }
 
 .nav-item-admin.active .nav-badge {
   background-color: var(--cat-admin);
-  color: #ffffff;
+  color: var(--cat-admin-on-solid, #ffffff);
 }
 
 .admin-role-badge,
@@ -46,7 +50,7 @@
   border-radius: var(--radius-full);
   background-color: var(--cat-admin-soft);
   color: var(--cat-admin-text);
-  border: 1px solid rgba(139, 92, 246, 0.28);
+  border: 1px solid var(--cat-admin-border);
   font-size: var(--text-2xs);
   font-weight: 700;
   letter-spacing: 0.01em;
@@ -79,10 +83,9 @@
   gap: var(--space-3);
   padding: var(--space-3-5) var(--space-4);
   border-radius: var(--radius-lg);
-  background:
-    radial-gradient(circle at top right, var(--cat-admin-soft), transparent 58%),
-    var(--bg-surface);
-  border: 1px solid var(--accent-border);
+  background-color: var(--bg-surface);
+  border: 1px solid var(--cat-admin-border);
+  border-left: 3px solid var(--cat-admin);
   box-shadow: var(--shadow-xs);
 }
 
@@ -108,7 +111,7 @@
   border-radius: var(--radius-sm);
   background-color: var(--cat-admin-soft);
   color: var(--cat-admin-text);
-  border: 1px solid rgba(139, 92, 246, 0.26);
+  border: 1px solid var(--cat-admin-border);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -207,10 +210,9 @@
   gap: var(--space-2);
   padding: var(--space-3) var(--space-3-5);
   border-radius: var(--radius-lg);
-  background:
-    radial-gradient(circle at top right, var(--cat-admin-soft), transparent 62%),
-    var(--bg-surface-subtle);
+  background-color: var(--bg-surface-subtle);
   border: 1px solid var(--border-subtle);
+  border-left: 3px solid var(--cat-admin);
 }
 
 .admin-cab-topbar-left {
@@ -352,7 +354,7 @@
 .admin-spark-fill {
   width: 100%;
   border-radius: 2px;
-  background: linear-gradient(180deg, var(--accent), var(--cat-admin));
+  background-color: var(--accent);
   transition: height var(--duration-base) var(--ease-out);
 }
 
@@ -466,10 +468,9 @@
   gap: var(--space-3-5);
   padding: var(--space-4) var(--space-5);
   border-radius: var(--radius-lg);
-  background:
-    radial-gradient(circle at top right, var(--cat-admin-soft), transparent 52%),
-    var(--bg-surface);
+  background-color: var(--bg-surface);
   border: 1px solid var(--border-subtle);
+  border-left: 3px solid var(--cat-admin);
   box-shadow: var(--shadow-xs);
 }
 
@@ -734,12 +735,12 @@
 
 .admin-theme-seg-light {
   height: 100%;
-  background: linear-gradient(90deg, #f59e0b, #fbbf24);
+  background-color: #c2822a;
 }
 
 .admin-theme-seg-dark {
   height: 100%;
-  background: linear-gradient(90deg, #4f46e5, #8b5cf6);
+  background-color: #3f463d;
 }
 
 .admin-theme-legend {
@@ -1051,7 +1052,7 @@
 .admin-user-progress-fill {
   height: 100%;
   border-radius: var(--radius-full);
-  background: linear-gradient(90deg, var(--accent), var(--success));
+  background-color: var(--accent);
   transition: width var(--duration-base) var(--ease-out);
 }
 
@@ -1142,10 +1143,9 @@
   flex-direction: column;
   gap: var(--space-3-5);
   padding: var(--space-5);
-  background:
-    radial-gradient(circle at top right, var(--info-soft), transparent 55%),
-    var(--bg-surface);
+  background-color: var(--bg-surface);
   border: 1px solid var(--border-subtle);
+  border-left: 3px solid var(--info);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-xs);
 }
@@ -1296,6 +1296,29 @@
 /* ==========================================================================
    Responsive Breakpoints
    ========================================================================== */
+@media (max-width: 1220px) {
+  .admin-user-summary {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: var(--space-2-5);
+  }
+
+  .admin-user-badges,
+  .admin-user-usage {
+    grid-column: 1 / -1;
+  }
+}
+
+@media (max-width: 1180px) {
+  .admin-breakdown-card.span-5 .breakdown-layout {
+    grid-template-columns: minmax(0, 1fr);
+    justify-items: center;
+  }
+
+  .admin-breakdown-card.span-5 .breakdown-list {
+    width: 100%;
+  }
+}
+
 @media (max-width: 1040px) {
   .admin-kpi-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1310,16 +1333,6 @@
 
   .admin-breakdown-card.span-3 {
     grid-column: span 12;
-  }
-
-  .admin-user-summary {
-    grid-template-columns: minmax(0, 1fr) auto;
-    gap: var(--space-2-5);
-  }
-
-  .admin-user-badges,
-  .admin-user-usage {
-    grid-column: 1 / -1;
   }
 
   .admin-details-grid {

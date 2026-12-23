@@ -36,17 +36,55 @@
     return TaskFlow.Timer;
   }
 
+  var lastFocusedBeforeModal = null;
+
   function isCurrentAdmin() {
     var store = getStore();
-    if (!store || typeof store.getAuthState !== 'function') return false;
-    var auth = store.getAuthState();
+    if (!store) return false;
+    if (typeof store.isAdmin === 'function') return store.isAdmin();
+    var auth = typeof store.getAuthState === 'function' ? store.getAuthState() : null;
+    var utils = getUtils();
+    var ownerEmail = (utils && utils.OWNER_ADMIN_EMAIL) || 'ibrohimjonovlazizxon@gmail.com';
     return Boolean(
       auth &&
       auth.authenticated &&
       auth.user &&
       auth.user.isAdmin === true &&
-      String(auth.user.email || '').trim().toLowerCase() === 'ibrohimjonovlazizxon@gmail.com'
+      String(auth.user.email || '').trim().toLowerCase() === ownerEmail
     );
+  }
+
+  function hideAllChartTooltips() {
+    if (TaskFlow.AnalyticsUI && typeof TaskFlow.AnalyticsUI.hideTooltip === 'function') {
+      TaskFlow.AnalyticsUI.hideTooltip();
+    }
+    if (TaskFlow.AdminUI && typeof TaskFlow.AdminUI.hideTooltip === 'function') {
+      TaskFlow.AdminUI.hideTooltip();
+    }
+  }
+
+  function trapFocusInContainer(container, e) {
+    if (!container || e.key !== 'Tab') return;
+    var focusables = container.querySelectorAll(
+      'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), [tabindex]:not([tabindex="-1"])'
+    );
+    var visible = [];
+    for (var i = 0; i < focusables.length; i += 1) {
+      var el = focusables[i];
+      if (!el.hidden && (el.offsetParent !== null || el === global.document.activeElement)) {
+        visible.push(el);
+      }
+    }
+    if (visible.length === 0) return;
+    var first = visible[0];
+    var last = visible[visible.length - 1];
+    if (e.shiftKey && (global.document.activeElement === first || !container.contains(global.document.activeElement))) {
+      e.preventDefault();
+      last.focus();
+    } else if (!e.shiftKey && (global.document.activeElement === last || !container.contains(global.document.activeElement))) {
+      e.preventDefault();
+      first.focus();
+    }
   }
 
   /* =========================================================================
@@ -486,23 +524,49 @@
    * Modals: Command Palette, Settings, Shortcuts, Cabinet
    * ========================================================================= */
   function closeModals() {
+    var hadOpen = Boolean(activeModalId);
     var ids = ['command-palette-modal', 'settings-modal', 'shortcuts-modal', 'cabinet-modal', 'completion-comment-modal'];
     ids.forEach(function (id) {
       var el = $(id);
+      if (el && !el.hidden) hadOpen = true;
       if (el) el.hidden = true;
     });
     if (TaskFlow.AuthUI && typeof TaskFlow.AuthUI.closeModal === 'function') {
       TaskFlow.AuthUI.closeModal();
     }
+    if (TaskFlow.TasksUI && typeof TaskFlow.TasksUI.closeCommentModal === 'function') {
+      TaskFlow.TasksUI.closeCommentModal();
+    }
     activeModalId = null;
+    if (hadOpen && lastFocusedBeforeModal && typeof lastFocusedBeforeModal.focus === 'function') {
+      var toFocus = lastFocusedBeforeModal;
+      lastFocusedBeforeModal = null;
+      try {
+        if (global.document.body && global.document.body.contains(toFocus)) {
+          toFocus.focus();
+        }
+      } catch (e) {
+        /* ignore detached element focus errors */
+      }
+    }
   }
 
   function openModal(id) {
+    hideAllChartTooltips();
+    var prevFocus = global.document ? global.document.activeElement : null;
     closeModals();
+    lastFocusedBeforeModal = prevFocus;
     var el = $(id);
     if (!el) return;
     el.hidden = false;
     activeModalId = id;
+    var dialog = el.querySelector('.modal-dialog');
+    if (dialog) {
+      var firstFocusable = dialog.querySelector('input:not([disabled]):not([type="hidden"]), button:not([disabled]), select:not([disabled]), textarea:not([disabled])');
+      if (firstFocusable && typeof firstFocusable.focus === 'function') {
+        firstFocusable.focus();
+      }
+    }
   }
 
   function openSettings() {
@@ -867,21 +931,38 @@
     var reason = meta && meta.reason ? meta.reason : 'update';
     applyTheme(state.theme);
 
+    if (reason === 'authExpired') {
+      if (TaskFlow.AuthUI && typeof TaskFlow.AuthUI.handleAuthExpired === 'function') {
+        TaskFlow.AuthUI.handleAuthExpired();
+      }
+      return;
+    }
+
+    if (reason === 'syncError') {
+      var authErrState = getStore().getAuthState();
+      if (authErrState && authErrState.lastSyncError) {
+        showToast('Sync issue: ' + authErrState.lastSyncError, { type: 'error' });
+      }
+      return;
+    }
+
     if (reason === 'sync' || reason === 'authStatus') {
       var adminNavSync = $('nav-item-admin');
       if (adminNavSync) adminNavSync.hidden = !isCurrentAdmin();
       if (TaskFlow.AuthUI && typeof TaskFlow.AuthUI.render === 'function') {
-        TaskFlow.AuthUI.render();
-      }
-      if (TaskFlow.AdminUI && typeof TaskFlow.AdminUI.render === 'function') {
-        TaskFlow.AdminUI.render();
+        TaskFlow.AuthUI.render({ skipModalIfEditing: true, reason: reason });
       }
       return;
     }
 
     if (reason === 'authSwitch') {
-      if (TaskFlow.TasksUI && typeof TaskFlow.TasksUI.closeDrawer === 'function') {
+      if (TaskFlow.TasksUI && typeof TaskFlow.TasksUI.resetTransientState === 'function') {
+        TaskFlow.TasksUI.resetTransientState();
+      } else if (TaskFlow.TasksUI && typeof TaskFlow.TasksUI.closeDrawer === 'function') {
         TaskFlow.TasksUI.closeDrawer();
+      }
+      if (TaskFlow.RoutinesUI && typeof TaskFlow.RoutinesUI.resetTransientState === 'function') {
+        TaskFlow.RoutinesUI.resetTransientState();
       }
       if (isCurrentAdmin() && TaskFlow.AdminUI && typeof TaskFlow.AdminUI.ensureLoaded === 'function') {
         TaskFlow.AdminUI.ensureLoaded();
@@ -891,10 +972,7 @@
     updateHeaderAndNav(state);
     updateHeaderTimerWidget();
     if (TaskFlow.AuthUI && typeof TaskFlow.AuthUI.render === 'function') {
-      TaskFlow.AuthUI.render();
-    }
-    if (TaskFlow.AdminUI && typeof TaskFlow.AdminUI.render === 'function') {
-      TaskFlow.AdminUI.render();
+      TaskFlow.AuthUI.render({ skipModalIfEditing: reason === 'workspaceSync', reason: reason });
     }
     if (state.activeView === 'admin' && isCurrentAdmin()) {
       if (TaskFlow.AdminUI && typeof TaskFlow.AdminUI.onViewActivated === 'function') {
@@ -999,6 +1077,7 @@
         if (e.key === 'Enter' && store.getState().activeView !== 'today') {
           store.setActiveView('today');
         } else if (e.key === 'Escape') {
+          e.stopPropagation();
           searchInput.value = '';
           store.setFilters({ search: '' });
           searchInput.blur();
@@ -1072,18 +1151,24 @@
     var settingsForm = $('settings-form');
     if (settingsForm) {
       var syncSettings = function () {
-        var nameVal = $('setting-user-name').value;
-        var tasksVal = Number($('setting-goal-tasks').value);
-        var minsVal = Number($('setting-goal-minutes').value);
+        var nameInput = $('setting-user-name');
+        var tasksInput = $('setting-goal-tasks');
+        var minsInput = $('setting-goal-minutes');
         var soundVal = $('setting-sound-enabled').checked;
         var showCompletedVal = $('setting-show-completed').checked;
+        var rawTasks = tasksInput.value.trim();
+        var rawMins = minsInput.value.trim();
         store.updateSettings({
-          userName: nameVal,
-          dailyGoalTasks: tasksVal,
-          dailyGoalMinutes: minsVal,
+          userName: nameInput.value,
+          dailyGoalTasks: rawTasks === '' ? store.getState().settings.dailyGoalTasks : Number(rawTasks),
+          dailyGoalMinutes: rawMins === '' ? store.getState().settings.dailyGoalMinutes : Number(rawMins),
           soundEnabled: soundVal,
           showCompleted: showCompletedVal
         });
+        var saved = store.getState().settings;
+        if (nameInput) nameInput.value = saved.userName;
+        if (tasksInput) tasksInput.value = String(saved.dailyGoalTasks);
+        if (minsInput) minsInput.value = String(saved.dailyGoalMinutes);
       };
       settingsForm.addEventListener('change', syncSettings);
       settingsForm.addEventListener('submit', function (e) {
@@ -1160,7 +1245,20 @@
       var shell = $('app-shell');
       var gateOpen = Boolean(shell && shell.hidden);
 
-      if (isCmdOrCtrl && e.key.toLowerCase() === 'k' && !gateOpen) {
+      if (e.key === 'Tab') {
+        var openModalEl = global.document.querySelector('.modal-backdrop:not([hidden])');
+        if (openModalEl) {
+          trapFocusInContainer(openModalEl.querySelector('.modal-dialog') || openModalEl, e);
+          return;
+        }
+        var openDrawerEl = $('task-drawer');
+        if (openDrawerEl && openDrawerEl.classList.contains('open')) {
+          trapFocusInContainer(openDrawerEl, e);
+          return;
+        }
+      }
+
+      if (isCmdOrCtrl && !e.altKey && e.key.toLowerCase() === 'k' && !gateOpen) {
         e.preventDefault();
         if (activeModalId === 'command-palette-modal') closeModals();
         else openCommandPalette();
@@ -1190,7 +1288,7 @@
 
       if (gateOpen) return;
 
-      if (isCmdOrCtrl && e.key.toLowerCase() === 'z' && !e.shiftKey && !isTextInputElement(global.document.activeElement)) {
+      if (isCmdOrCtrl && !e.altKey && e.key.toLowerCase() === 'z' && !e.shiftKey && !hasAnyOpenModal() && !isTextInputElement(global.document.activeElement)) {
         if (store.canUndo()) {
           e.preventDefault();
           store.undo();
@@ -1199,7 +1297,9 @@
         return;
       }
 
-      if (hasAnyOpenModal() || isTextInputElement(global.document.activeElement) || e.metaKey || e.ctrlKey || e.altKey) {
+      var drawerEl = $('task-drawer');
+      var drawerOpen = Boolean(drawerEl && drawerEl.classList.contains('open'));
+      if (hasAnyOpenModal() || drawerOpen || isTextInputElement(global.document.activeElement) || e.metaKey || e.ctrlKey || e.altKey) {
         return;
       }
 
@@ -1268,18 +1368,21 @@
     updateInstallButtons();
     try {
       var res = promptEvent.prompt();
+      var resolveChoice = function () {
+        if (promptEvent.userChoice && typeof promptEvent.userChoice.then === 'function') {
+          return promptEvent.userChoice.then(function (choice) {
+            return Boolean(choice && choice.outcome === 'accepted');
+          }).catch(function () { return false; });
+        }
+        return Promise.resolve(false);
+      };
       if (res && typeof res.then === 'function') {
-        return res.then(function () { return true; }).catch(function () { return false; });
+        return res.then(resolveChoice).catch(function () { return false; });
       }
-      if (promptEvent.userChoice && typeof promptEvent.userChoice.then === 'function') {
-        return promptEvent.userChoice.then(function (choice) {
-          return Boolean(choice && choice.outcome === 'accepted');
-        }).catch(function () { return false; });
-      }
+      return resolveChoice();
     } catch (e) {
       return Promise.resolve(false);
     }
-    return Promise.resolve(true);
   }
 
   function initPWA() {

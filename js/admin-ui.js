@@ -229,8 +229,20 @@
 
   function isCurrentUserAdmin() {
     var store = getStore();
+    if (store && typeof store.isAdmin === 'function') {
+      return store.isAdmin();
+    }
     var auth = store && typeof store.getAuthState === 'function' ? store.getAuthState() : null;
-    return Boolean(auth && auth.authenticated && auth.user && isOwnerAdminEmail(auth.user.email));
+    return Boolean(auth && auth.authenticated && auth.user && auth.user.isAdmin === true && isOwnerAdminEmail(auth.user.email));
+  }
+
+  function getBotHandleLabel() {
+    var store = getStore();
+    var auth = store && typeof store.getAuthState === 'function' ? store.getAuthState() : null;
+    var name = auth && auth.authStatus && auth.authStatus.telegramBotUsername
+      ? String(auth.authStatus.telegramBotUsername).replace(/^@+/, '').trim()
+      : 'myown_workflowbot';
+    return '@' + (name || 'myown_workflowbot');
   }
 
   function isTargetOwnerAdmin(userObj) {
@@ -1201,6 +1213,7 @@
   }
 
   function renderDailyUsageSection(snap) {
+    var summary = (snap && snap.summary) || {};
     var rawDaily = Array.isArray(snap.dailyUsage) ? snap.dailyUsage : [];
     var todayDate = snap.todayDate || (getUtils() ? getUtils().todayKey() : '');
     var daily = rawDaily.length > 0
@@ -1338,8 +1351,15 @@
       var ptY = Number((baselineY - clamp((val / axisMax) * plotH, 0, plotH)).toFixed(1));
       linePoints.push({ x: cx, y: ptY, val: val });
 
+      var topBarY = barY;
+      if (metricKey === 'tasksCompleted') {
+        var totalDayForCallout = Math.max(0, safeNum(d.tasksTotal, 0));
+        var plannedHForCallout = totalDayForCallout > 0 ? clamp((totalDayForCallout / axisMax) * plotH, 3, plotH) : 0;
+        var plannedYForCallout = Number((baselineY - plannedHForCallout).toFixed(1));
+        topBarY = Math.min(barY, plannedYForCallout);
+      }
       if (val > 0 && (daysCount <= 14 || (val === peakVal && d.date === peakDate))) {
-        var calloutY = Math.max(12, Number((barY - 5).toFixed(1)));
+        var calloutY = Math.max(12, Number((topBarY - 5).toFixed(1)));
         calloutsHtml +=
           '<text x="' + cx.toFixed(1) + '" y="' + calloutY + '" text-anchor="middle" font-size="9.5" style="fill:var(--text-secondary);font-weight:600;pointer-events:none;">' +
             esc(formatMetricValue(metricKey, val)) +
@@ -1414,8 +1434,17 @@
 
         '<div class="admin-chart-summary-strip">' +
           '<div class="admin-chart-summary-item">' +
-            '<span class="admin-chart-summary-label">' + esc(metricMeta.label) + ' (' + daysCount + 'd Window)</span>' +
-            '<span class="admin-chart-summary-val">' + esc(formatMetricValue(metricKey, sumMetric)) + '</span>' +
+            '<span class="admin-chart-summary-label">' +
+              esc(metricKey === 'activeUsers'
+                ? ('Active User-Days (' + daysCount + 'd)')
+                : (metricMeta.label + ' (' + daysCount + 'd Window)')) +
+            '</span>' +
+            '<span class="admin-chart-summary-val">' +
+              esc(formatMetricValue(metricKey, sumMetric)) +
+              (metricKey === 'activeUsers' && summary && summary.activeUsers30d !== undefined && daysCount <= 30
+                ? ' <span style="font-size:var(--text-xs);font-weight:500;color:var(--text-muted);">(' + safeNum(daysCount <= 7 ? summary.activeUsers7d : summary.activeUsers30d, 0) + ' unique)</span>'
+                : '') +
+            '</span>' +
           '</div>' +
           '<div class="admin-chart-summary-item">' +
             '<span class="admin-chart-summary-label">Daily Average</span>' +
@@ -1560,8 +1589,8 @@
     var lightCount = Math.max(0, safeNum(themes.light, 0));
     var darkCount = Math.max(0, safeNum(themes.dark, 0));
     var themeTotal = lightCount + darkCount;
-    var lightPct = themeTotal > 0 ? Math.round((lightCount / themeTotal) * 100) : 50;
-    var darkPct = themeTotal > 0 ? Math.max(0, 100 - lightPct) : 50;
+    var lightPct = themeTotal > 0 ? Math.round((lightCount / themeTotal) * 100) : 0;
+    var darkPct = themeTotal > 0 ? Math.max(0, 100 - lightPct) : 0;
 
     var tzList = Array.isArray(bd.timezones) ? bd.timezones.slice(0, 6) : [];
     var totalUsersRef = Math.max(1, safeNum(summary && summary.totalUsers, 1));
@@ -1766,10 +1795,13 @@
     if (bState.lastResult) {
       var r = bState.lastResult;
       var hasFail = safeNum(r.failed, 0) > 0;
+      var totalMatch = safeNum(r.totalMatching, r.targeted);
       resultHtml =
         '<div class="admin-broadcast-result' + (hasFail ? ' has-failures' : '') + '" role="status">' +
           '<span>Delivery Summary: Sent ' + safeNum(r.sent, 0) + ' / Targeted ' + safeNum(r.targeted, 0) +
+            (totalMatch > safeNum(r.targeted, 0) ? ' (Total matching: ' + totalMatch + ')' : '') +
             (hasFail ? ' &bull; Failed ' + safeNum(r.failed, 0) : '') +
+            (safeNum(r.disabledBlocked, 0) > 0 ? ' &bull; Auto-muted ' + safeNum(r.disabledBlocked, 0) + ' blocked' : '') +
           '</span>' +
           '<span>' + esc(formatSyncClock(r.sentAt)) + '</span>' +
         '</div>';
@@ -1812,7 +1844,7 @@
             '<span style="color:var(--info-text);display:inline-flex;">' + telegramPlaneSvgHtml() + '</span>' +
             '<span>Telegram Announcements</span>' +
           '</h3>' +
-          '<p class="chart-card-subtitle">Broadcast an optional announcement via @myown_workflowbot with double confirmation</p>' +
+          '<p class="chart-card-subtitle">Broadcast an optional announcement via ' + esc(getBotHandleLabel()) + ' with double confirmation</p>' +
         '</div>' +
         '<span class="admin-pill is-tg-linked">' + allLinkedCount + ' linked &bull; ' + notifyCount + ' notifications on</span>' +
       '</header>' +
@@ -1939,39 +1971,57 @@
       payload.userId = String(info.singleUser.id);
     }
 
+    var seqAtSend = uiState.requestSeq;
     uiState.broadcast.busy = true;
     uiState.broadcast.error = null;
     if (!updateBroadcastSectionInPlace()) render();
 
-    return apiJsonRequest('/api/admin/telegram/broadcast', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload)
-    })
-      .then(function (res) {
+    var sendAllBatches = function (offset, acc) {
+      var batchPayload = Object.assign({}, payload, info.target === 'single' ? {} : { offset: offset, limit: 40 });
+      return apiJsonRequest('/api/admin/telegram/broadcast', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(batchPayload)
+      }).then(function (res) {
+        acc.target = (res && res.target) || acc.target;
+        acc.totalMatching = safeNum(res && res.totalMatching, acc.totalMatching || info.count);
+        acc.targeted += safeNum(res && res.targeted, 0);
+        acc.sent += safeNum(res && res.sent, 0);
+        acc.failed += safeNum(res && res.failed, 0);
+        acc.disabledBlocked += safeNum(res && res.disabledBlocked, 0);
+        if (res && res.hasMore && res.nextOffset !== null && isCurrentUserAdmin() && seqAtSend === uiState.requestSeq) {
+          return sendAllBatches(res.nextOffset, acc);
+        }
+        return acc;
+      });
+    };
+
+    return sendAllBatches(0, { target: info.target, totalMatching: 0, targeted: 0, sent: 0, failed: 0, disabledBlocked: 0 })
+      .then(function (acc) {
+        if (!isCurrentUserAdmin() || seqAtSend !== uiState.requestSeq) return null;
         uiState.broadcast.busy = false;
         uiState.broadcast.confirming = false;
         uiState.broadcast.error = null;
         uiState.broadcast.message = '';
-        var sentCount = safeNum(res && res.sent, 0);
-        var targetedCount = safeNum(res && res.targeted, info.count);
-        var failedCount = safeNum(res && res.failed, 0);
         uiState.broadcast.lastResult = {
-          target: (res && res.target) || info.target,
-          targeted: targetedCount,
-          sent: sentCount,
-          failed: failedCount,
+          target: acc.target,
+          totalMatching: acc.totalMatching,
+          targeted: acc.targeted,
+          sent: acc.sent,
+          failed: acc.failed,
+          disabledBlocked: acc.disabledBlocked,
           sentAt: new Date().toISOString()
         };
         if (!updateBroadcastSectionInPlace()) render();
         toast(
-          'Telegram announcement sent: ' + sentCount + ' / ' + targetedCount + ' delivered' +
-            (failedCount > 0 ? ' (' + failedCount + ' failed)' : ''),
-          { type: failedCount > 0 ? 'info' : 'success' }
+          'Telegram announcement sent: ' + acc.sent + ' / ' + acc.targeted + ' delivered' +
+            (acc.failed > 0 ? ' (' + acc.failed + ' failed)' : ''),
+          { type: acc.failed > 0 ? 'info' : 'success' }
         );
-        return res;
+        return acc;
       })
       .catch(function (err) {
+        if (!isCurrentUserAdmin() || seqAtSend !== uiState.requestSeq) return null;
         uiState.broadcast.busy = false;
         uiState.broadcast.error = (err && err.message) ? String(err.message) : 'Could not send Telegram announcement';
         if (!updateBroadcastSectionInPlace()) render();
@@ -2368,7 +2418,16 @@
     }
 
     var viewEl = $('view-admin');
-    var ackCheckbox = viewEl ? qs('[data-admin-delete-ack="' + targetId.replace(/"/g, '\\"') + '"]', viewEl) : null;
+    var ackCheckbox = null;
+    if (viewEl && typeof viewEl.querySelectorAll === 'function') {
+      var allAckBoxes = viewEl.querySelectorAll('[data-admin-delete-ack]');
+      for (var ai = 0; ai < allAckBoxes.length; ai += 1) {
+        if (allAckBoxes[ai].getAttribute('data-admin-delete-ack') === targetId) {
+          ackCheckbox = allAckBoxes[ai];
+          break;
+        }
+      }
+    }
     if (ackCheckbox && ackCheckbox.checked) {
       uiState.deleteFlow.acknowledged = true;
     }
@@ -2380,6 +2439,7 @@
       return Promise.resolve(null);
     }
 
+    var seqAtDelete = uiState.requestSeq;
     uiState.deleteFlow.busy = true;
     uiState.deleteFlow.error = null;
     if (!updateUserDirectoryInPlace()) render();
@@ -2390,6 +2450,7 @@
       method: 'DELETE'
     })
       .then(function () {
+        if (!isCurrentUserAdmin() || seqAtDelete !== uiState.requestSeq) return null;
         delete uiState.expandedUsers[targetId];
         if (String(uiState.broadcast.userId) === targetId) {
           uiState.broadcast.userId = '';
@@ -2397,9 +2458,15 @@
         }
         uiState.deleteFlow = createDefaultDeleteFlow();
         toast('Permanently deleted user account (' + label + ')', { type: 'success' });
-        return refresh({ force: true, silent: true });
+        return refresh({ force: true, silent: true }).then(function (snap) {
+          if (!snap) {
+            toast('User deleted, but failed to refresh overview — click Refresh to update.', { type: 'error' });
+          }
+          return snap;
+        });
       })
       .catch(function (err) {
+        if (!isCurrentUserAdmin() || seqAtDelete !== uiState.requestSeq) return null;
         uiState.deleteFlow.busy = false;
         uiState.deleteFlow.error = (err && err.message) ? String(err.message) : 'Failed to delete user account';
         if (!updateUserDirectoryInPlace()) render();
@@ -2412,8 +2479,15 @@
    * Exports (CSV & JSON)
    * ========================================================================= */
   function csvCell(val) {
+    var utils = getUtils();
+    if (utils && typeof utils.sanitizeCsvCell === 'function') {
+      return utils.sanitizeCsvCell(val);
+    }
     if (val === null || val === undefined) return '';
     var s = String(val);
+    if (/^[=+\-@\t\r]/.test(s)) {
+      s = "'" + s;
+    }
     if (/[",\r\n]/.test(s)) {
       return '"' + s.replace(/"/g, '""') + '"';
     }
@@ -2480,7 +2554,7 @@
     });
 
     var dateStamp = snap.todayDate || (getUtils() ? getUtils().todayKey() : 'export');
-    if (triggerDownload('taskflow-admin-users-' + dateStamp + '.csv', lines.join('\n'), 'text/csv;charset=utf-8')) {
+    if (triggerDownload('taskflow-admin-users-' + dateStamp + '.csv', '\uFEFF' + lines.join('\r\n'), 'text/csv;charset=utf-8')) {
       toast('Exported ' + users.length + ' users to CSV', { type: 'success' });
     }
   }
@@ -2510,16 +2584,16 @@
       return;
     }
 
+    var store = getStore();
+    var activeView = store && typeof store.getState === 'function' ? (store.getState().activeView || 'today') : 'today';
+    if (activeView !== 'admin') {
+      container.hidden = true;
+      return;
+    }
+    container.hidden = false;
+
     bindViewEventsIfNeeded();
     hideTooltip();
-
-    var store = getStore();
-    if (store && typeof store.getState === 'function') {
-      var st = store.getState();
-      if (st && st.activeView === 'admin') {
-        container.hidden = false;
-      }
-    }
 
     var activeEl = global.document ? global.document.activeElement : null;
     var focusedId = activeEl && (activeEl.id === 'admin-user-search' || activeEl.id === 'admin-broadcast-message')
@@ -2731,7 +2805,24 @@
       if (ackUid && uiState.deleteFlow.userId === String(ackUid)) {
         uiState.deleteFlow.acknowledged = Boolean(ackEl.checked);
         uiState.deleteFlow.error = null;
-        if (!updateUserDirectoryInPlace()) {
+        // Toggle confirm button & error banner in place so checkbox keeps keyboard focus
+        var viewRoot = $('view-admin');
+        var updatedInPlace = false;
+        if (viewRoot && typeof viewRoot.querySelectorAll === 'function') {
+          var btns = viewRoot.querySelectorAll('[data-admin-action="confirm-delete-user"]');
+          for (var bi = 0; bi < btns.length; bi += 1) {
+            if (btns[bi].getAttribute('data-user-id') === String(ackUid)) {
+              btns[bi].disabled = !(uiState.deleteFlow.acknowledged && !uiState.deleteFlow.busy);
+              updatedInPlace = true;
+            }
+          }
+          var confirmBox = closestByAttr(ackEl, 'aria-label');
+          if (confirmBox) {
+            var oldErr = qs('.admin-inline-error', confirmBox);
+            if (oldErr && oldErr.parentNode) oldErr.parentNode.removeChild(oldErr);
+          }
+        }
+        if (!updatedInPlace && !updateUserDirectoryInPlace()) {
           render();
         }
       }
@@ -2856,7 +2947,7 @@
     }
 
     if (typeof global.addEventListener === 'function') {
-      global.addEventListener('scroll', hideTooltip, { passive: true });
+      global.addEventListener('scroll', hideTooltip, { passive: true, capture: true });
       global.addEventListener('resize', hideTooltip, { passive: true });
     }
 
@@ -2885,6 +2976,7 @@
 
   TaskFlow.AdminUI = {
     init: init,
+    hideTooltip: hideTooltip,
     isCurrentUserAdmin: isCurrentUserAdmin,
     refresh: refresh,
     ensureLoaded: ensureLoaded,

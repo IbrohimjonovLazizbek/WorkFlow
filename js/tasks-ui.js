@@ -654,8 +654,10 @@
         '</div>'
       : '';
 
+    var isEditingThis = uiState.editingTaskId === task.id;
+    var effectiveDraggable = allowReorder && !isEditingThis;
     return (
-      '<div class="' + cardClasses.join(' ') + '" data-task-id="' + esc(task.id) + '" draggable="' + (allowReorder ? 'true' : 'false') + '">' +
+      '<div class="' + cardClasses.join(' ') + '" data-task-id="' + esc(task.id) + '" draggable="' + (effectiveDraggable ? 'true' : 'false') + '">' +
         dragHandle +
         '<button type="button" class="task-check-btn" data-action="toggle-done" aria-label="' + (isDone ? 'Mark as not done' : 'Mark as done') + '" aria-pressed="' + (isDone ? 'true' : 'false') + '">' +
           '<svg class="task-check-svg" viewBox="0 0 24 24" fill="none" aria-hidden="true">' +
@@ -703,6 +705,13 @@
     var container = document.getElementById('task-list-container');
     if (!container) {
       return;
+    }
+    // Preserve active inline title editing during background timer flushes or store updates
+    if (uiState.editingTaskId) {
+      var activeInline = container.querySelector('.task-inline-input');
+      if (activeInline && document.activeElement === activeInline) {
+        return;
+      }
     }
     var store = getStore();
     var utils = getUtils();
@@ -755,6 +764,11 @@
     }
 
     var sortMode = filters.sort || 'manual';
+    var hasActiveFilter = (filters.status && filters.status !== 'all') ||
+      (filters.category && filters.category !== 'all') ||
+      (filters.priority && filters.priority !== 'all') ||
+      Boolean(filters.search && filters.search.trim());
+    var allowManualReorder = !hasActiveFilter;
     var html = '';
 
     if (sortMode === 'manual') {
@@ -769,8 +783,9 @@
 
       for (var b = 0; b < TIME_BLOCKS.length; b++) {
         var block = TIME_BLOCKS[b];
-        var list = grouped[block.value];
-        if (!list || list.length === 0) {
+        var list = grouped[block.value] || [];
+        // Keep empty groups dropped-in only while actively dragging, or render existing ones normally
+        if (list.length === 0 && !uiState.dragTaskId) {
           continue;
         }
         var blockMins = 0;
@@ -781,11 +796,11 @@
             blockDone++;
           }
         }
-        var cards = list
-          .map(function (t, idx) {
-            return renderTaskCardHtml(t, idx, list.length, true);
-          })
-          .join('');
+        var cards = list.length > 0
+          ? list.map(function (t, idx) {
+              return renderTaskCardHtml(t, idx, list.length, allowManualReorder);
+            }).join('')
+          : '<div class="task-drop-empty">Drop task here</div>';
         var minsBadge = blockMins > 0 ? ' • ' + utils.formatMinutes(blockMins) : '';
 
         html +=
@@ -1057,7 +1072,7 @@
               var doneCls = t.status === 'done' ? ' is-completed' : '';
               return (
                 '<div class="upcoming-task-row' + doneCls + '" data-task-id="' + esc(t.id) + '">' +
-                  '<button type="button" class="task-check-btn" data-action="toggle-done" aria-label="' + (t.status === 'done' ? 'Mark not done' : 'Mark done') + '">' +
+                  '<button type="button" class="task-check-btn" data-action="toggle-done" aria-label="' + (t.status === 'done' ? 'Mark not done' : 'Mark done') + '" aria-pressed="' + (t.status === 'done' ? 'true' : 'false') + '">' +
                     '<svg class="task-check-svg" viewBox="0 0 24 24" fill="none" aria-hidden="true">' +
                       '<circle class="task-check-circle" cx="12" cy="12" r="9" stroke="currentColor" stroke-width="2"/>' +
                       '<path class="task-check-mark" d="M8 12.5l2.8 2.8L16.5 9.5" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>' +
@@ -1217,25 +1232,15 @@
     }
   }
 
-  function submitQuickAdd(openDetailsAfter) {
-    var input = document.getElementById('quick-add-title');
-    if (!input) {
-      return;
-    }
-    var raw = input.value.trim();
-    if (!raw) {
-      input.focus();
-      return;
-    }
-
+  function submitQuickAddLines(lines, openDetailsAfter) {
+    if (!Array.isArray(lines) || lines.length === 0) return;
     var store = getStore();
     var utils = getUtils();
     var selectedDate = store.getState().selectedDate || utils.todayKey();
-    var lines = raw.split(/\r?\n/).map(function (l) { return l.trim(); }).filter(Boolean);
-
     var createdFirst = null;
     for (var i = 0; i < lines.length; i++) {
       var parsed = parseQuickAddShorthand(lines[i]);
+      if (!parsed.title) continue;
       var qa = uiState.quickAdd;
       var payload = {
         title: parsed.title,
@@ -1252,7 +1257,8 @@
       }
     }
 
-    input.value = '';
+    var input = document.getElementById('quick-add-title');
+    if (input) input.value = '';
     uiState.quickAdd.scheduledTime = '';
     var timeEl = document.getElementById('qa-time');
     if (timeEl) {
@@ -1266,9 +1272,23 @@
 
     if (openDetailsAfter && createdFirst && createdFirst.id) {
       openDrawer(createdFirst.id);
-    } else {
+    } else if (input) {
       input.focus();
     }
+  }
+
+  function submitQuickAdd(openDetailsAfter) {
+    var input = document.getElementById('quick-add-title');
+    if (!input) {
+      return;
+    }
+    var raw = input.value.trim();
+    if (!raw) {
+      input.focus();
+      return;
+    }
+    var lines = raw.split(/\r?\n/).map(function (l) { return l.trim(); }).filter(Boolean);
+    submitQuickAddLines(lines, openDetailsAfter);
   }
 
   function handleActionClick(action, target) {
@@ -1492,7 +1512,7 @@
         if (uiState.openDrawerId) {
           var t = (store.getState().tasks || []).find(function (item) { return item.id === uiState.openDrawerId; });
           if (t) {
-            var nextDay = utils.addDays(t.date, 1);
+            var nextDay = utils.addDays(utils.todayKey(), 1);
             store.updateTask(t.id, { date: nextDay });
             notifyToast('Moved to ' + utils.formatDateLabel(nextDay));
             renderDrawer(true);
@@ -1588,10 +1608,14 @@
         var text = e.clipboardData ? e.clipboardData.getData('text') : '';
         if (text && text.indexOf('\n') !== -1) {
           e.preventDefault();
-          var lines = text.split(/\r?\n/).map(function (s) { return s.replace(/^[-*•\[\]xX\s]+/, '').trim(); }).filter(Boolean);
+          // Strip list markers / checkboxes without eating leading 'x'/'X' from words like "Xcode" or "XSS"
+          var lines = text.split(/\r?\n/)
+            .map(function (s) {
+              return s.replace(/^\s*(?:[-*•]\s+|\d+[.)]\s+|\[[ xX]?\]\s*)+/, '').trim();
+            })
+            .filter(Boolean);
           if (lines.length > 0) {
-            e.target.value = lines.join('\n');
-            submitQuickAdd(false);
+            submitQuickAddLines(lines, false);
           }
         }
       });
@@ -1659,9 +1683,17 @@
 
       var taskListContainer = document.getElementById('task-list-container');
       if (taskListContainer) {
+        var clearDragClasses = function () {
+          if (!taskListContainer) return;
+          var marked = taskListContainer.querySelectorAll('.is-dragging, .drag-over, .drag-over-bottom');
+          for (var m = 0; m < marked.length; m++) {
+            marked[m].classList.remove('is-dragging', 'drag-over', 'drag-over-bottom');
+          }
+        };
+
         taskListContainer.addEventListener('dragstart', function (e) {
           var card = e.target.closest('.task-card[draggable="true"]');
-          if (!card) {
+          if (!card || uiState.editingTaskId) {
             return;
           }
           uiState.dragTaskId = card.getAttribute('data-task-id');
@@ -1687,21 +1719,30 @@
           if (e.dataTransfer) {
             e.dataTransfer.dropEffect = 'move';
           }
-          var prev = taskListContainer.querySelectorAll('.task-card.drag-over');
+          var prev = taskListContainer.querySelectorAll('.task-card.drag-over, .task-card.drag-over-bottom');
           for (var i = 0; i < prev.length; i++) {
             if (prev[i] !== card) {
-              prev[i].classList.remove('drag-over');
+              prev[i].classList.remove('drag-over', 'drag-over-bottom');
             }
           }
           if (card && card.getAttribute('data-task-id') !== uiState.dragTaskId) {
-            card.classList.add('drag-over');
+            var tasks = getStore().getState().tasks || [];
+            var dragTask = null;
+            var targetTask = null;
+            for (var k = 0; k < tasks.length; k++) {
+              if (tasks[k].id === uiState.dragTaskId) dragTask = tasks[k];
+              if (tasks[k].id === card.getAttribute('data-task-id')) targetTask = tasks[k];
+            }
+            var draggingDown = Boolean(dragTask && targetTask && dragTask.order < targetTask.order);
+            card.classList.toggle('drag-over-bottom', draggingDown);
+            card.classList.toggle('drag-over', !draggingDown);
           }
         });
 
         taskListContainer.addEventListener('dragleave', function (e) {
           var card = e.target.closest('.task-card');
           if (card && !card.contains(e.relatedTarget)) {
-            card.classList.remove('drag-over');
+            card.classList.remove('drag-over', 'drag-over-bottom');
           }
         });
 
@@ -1712,27 +1753,29 @@
           var card = e.target.closest('.task-card[draggable="true"]');
           var group = e.target.closest('.task-group[data-time-block]');
           if (!card && !group) {
+            uiState.dragTaskId = null;
+            clearDragClasses();
             return;
           }
           e.preventDefault();
+          var draggedId = uiState.dragTaskId;
+          // Clear drag state synchronously BEFORE reorderTask re-renders and detaches the source node
+          uiState.dragTaskId = null;
+          clearDragClasses();
           if (card) {
             var targetId = card.getAttribute('data-task-id');
-            card.classList.remove('drag-over');
-            if (targetId && uiState.dragTaskId !== targetId) {
-              getStore().reorderTask(uiState.dragTaskId, targetId);
+            if (targetId && draggedId !== targetId) {
+              getStore().reorderTask(draggedId, targetId);
             }
           } else if (group) {
             var targetBlock = group.getAttribute('data-time-block');
-            getStore().reorderTask(uiState.dragTaskId, null, targetBlock);
+            getStore().reorderTask(draggedId, null, targetBlock);
           }
         });
 
         taskListContainer.addEventListener('dragend', function () {
           uiState.dragTaskId = null;
-          var marked = taskListContainer.querySelectorAll('.is-dragging, .drag-over');
-          for (var i = 0; i < marked.length; i++) {
-            marked[i].classList.remove('is-dragging', 'drag-over');
-          }
+          clearDragClasses();
         });
       }
     }
@@ -1775,19 +1818,55 @@
       });
 
       drawer.addEventListener('change', function (e) {
-        var field = e.target && e.target.getAttribute('data-field');
-        if (!field || !uiState.openDrawerId) {
+        var el = e.target;
+        if (!el || !uiState.openDrawerId) {
+          return;
+        }
+        // Fix broken subtask checkbox toggling in drawer
+        if (el.getAttribute('data-action') === 'toggle-subtask') {
+          var subRow = el.closest('[data-subtask-id]');
+          if (subRow) {
+            getStore().toggleSubtask(uiState.openDrawerId, subRow.getAttribute('data-subtask-id'));
+            renderDrawer(true);
+          }
+          return;
+        }
+        var field = el.getAttribute('data-field');
+        if (!field) {
+          return;
+        }
+        // Skip debounced text fields (flushed on focusout) to avoid duplicate cloud PATCHes
+        if (field === 'notes' || field === 'title' || field === 'completionComment') {
           return;
         }
         var patch = {};
         if (field === 'estimatedMinutes' || field === 'actualMinutes') {
-          patch[field] = Math.max(0, parseInt(e.target.value, 10) || 0);
+          patch[field] = Math.max(0, parseInt(el.value, 10) || 0);
         } else {
-          patch[field] = e.target.value;
+          patch[field] = el.value;
         }
+        var restoreId = el.id || null;
         getStore().updateTask(uiState.openDrawerId, patch);
-        if (field === 'status' || field === 'priority' || field === 'date') {
+        // Update priority badge / date tag inline for date/select fields so keyboard input focus is never lost
+        if (field === 'priority' || field === 'date') {
+          var updatedTask = (getStore().getState().tasks || []).find(function (item) { return item.id === uiState.openDrawerId; });
+          if (updatedTask) {
+            var priBadge = drawer.querySelector('.drawer-header-meta .priority-badge');
+            if (priBadge) {
+              priBadge.setAttribute('data-priority', updatedTask.priority);
+              priBadge.textContent = labelFor(PRIORITIES, updatedTask.priority);
+            }
+            var dateTag = drawer.querySelector('.drawer-date-tag');
+            if (dateTag) {
+              dateTag.textContent = getUtils().formatDateLabel(updatedTask.date);
+            }
+          }
+        } else if (field === 'status') {
           renderDrawer(true);
+          if (restoreId) {
+            var reFocused = document.getElementById(restoreId);
+            if (reFocused && typeof reFocused.focus === 'function') reFocused.focus();
+          }
         }
       });
 
@@ -1826,6 +1905,11 @@
         var field = e.target && e.target.getAttribute('data-field');
         if (field === 'notes' || field === 'title' || field === 'completionComment') {
           flushDrawerEdits();
+          // Restore stored title if user blurred an emptied title field
+          if (field === 'title' && !String(e.target.value || '').trim() && uiState.openDrawerId) {
+            var stored = (getStore().getState().tasks || []).find(function (item) { return item.id === uiState.openDrawerId; });
+            if (stored) e.target.value = stored.title;
+          }
         }
       });
 
@@ -1921,11 +2005,25 @@
     }
   }
 
+  function resetTransientState() {
+    clearTimeout(notesTimer);
+    notesTimer = null;
+    pendingDrawerEdit = null;
+    uiState.editingTaskId = null;
+    uiState.dragTaskId = null;
+    uiState.dismissedRolloverDate = null;
+    uiState.rolloverReviewOpen = false;
+    closeCompletionCommentModal();
+    closeDrawer();
+  }
+
   TaskFlow.TasksUI = {
     init: init,
     render: render,
     focusQuickAdd: focusQuickAdd,
     openDrawer: openDrawer,
-    closeDrawer: closeDrawer
+    closeDrawer: closeDrawer,
+    closeCommentModal: closeCompletionCommentModal,
+    resetTransientState: resetTransientState
   };
 })(window);

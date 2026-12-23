@@ -7,6 +7,9 @@ export default defineConfig({
     entrypoint: "./src/index.js",
     observability: {
       enabled: true,
+      traces: {
+        enabled: true,
+      },
     },
     triggers: [
       // Runs every 5 minutes UTC for morning/evening digests, task-time pings, focus timer alerts, and Sunday weekly scorecard
@@ -18,6 +21,7 @@ export default defineConfig({
         name: "taskflow-db",
       }),
       TELEGRAM_BOT_TOKEN: bindings.secret(),
+      APP_URL: bindings.plainText("https://workflow.myclass.uz"),
     },
   },
 });
